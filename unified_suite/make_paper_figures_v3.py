@@ -114,128 +114,13 @@ def save_all(fig, stem: str, fig_dir: Path, paper_img_dir: Path, overleaf_img_di
     print(f"[figures_v3] Saved {stem}.pdf and {stem}.png")
 
 
-def plot_colliderml_pipeline(fig_dir: Path, paper_img_dir: Path, overleaf_img_dir: Path):
-    fw, fh = 8.4, 2.75
-    fig = plt.figure(figsize=(fw, fh))
-    ax = fig.add_axes([0, 0, 1, 1])
-    ax.set_xlim(0, fw)
-    ax.set_ylim(0, fh)
-    ax.axis("off")
-
-    containers = [
-        (0.08, 0.94, 2.45, 1.68, "MadGraph5_aMC@NLO + Pythia 8.3", "#f6f8fa", "#555555"),
-        (2.72, 0.94, 1.88, 1.68, "DD4hep + Geant4 (ODD, 3 T)", "#f6f8fa", "#555555"),
-        (4.79, 0.94, 3.53, 1.68, "ACTS Reconstruction (pu0)", "#f6f8fa", "#555555"),
-    ]
-    for x, y, w, h, label, fc, ec in containers:
-        ax.add_patch(FancyBboxPatch(
-            (x, y), w, h, boxstyle="round,pad=0.0,rounding_size=0.10",
-            lw=1.1, edgecolor=ec, facecolor=fc, hatch="///", alpha=0.30,
-        ))
-        ax.add_patch(FancyBboxPatch(
-            (x, y), w, h, boxstyle="round,pad=0.0,rounding_size=0.10",
-            lw=1.1, edgecolor=ec, facecolor="none",
-        ))
-        ax.text(x + w / 2, y + 0.11, label, ha="center", va="bottom", fontsize=8.2, color="#222222", fontweight="bold")
-
-    stages = {
-        "gen": (0.20, 1.42, 1.05, 1.04, "Hard Scatter\nGeneration", "14 TeV $pp$\nSM & BSM", "#0072B2"),
-        "had": (1.37, 1.42, 1.05, 1.04, "Shower &\nHadronisation", "Prompt + LLP\ndecays", "#0072B2"),
-        "sim": (2.87, 1.42, 1.58, 1.04, "Full Detector\nSimulation", "Macroscopic vertices\n$c\\tau_0 > 1\\,\\mu\\mathrm{m}$", "#D55E00"),
-        "dig": (4.94, 1.42, 1.55, 1.04, "Tracker\nDigitisation", "Pixel & strip\nsurface hits", "#009E73"),
-        "trk": (6.64, 1.42, 1.55, 1.04, "Inside-Out\nTrack Fit", "CKF + ambiguity\nperigee ($p \\leq 7$ TeV)", "#009E73"),
-    }
-    for k, (x, y, w, h, title, sub, col) in stages.items():
-        ax.add_patch(FancyBboxPatch(
-            (x, y), w, h, boxstyle="round,pad=0.0,rounding_size=0.08",
-            lw=1.5, edgecolor=col, facecolor="white", zorder=3,
-        ))
-        ax.text(x + w / 2, y + h - 0.14, title, ha="center", va="top", fontsize=8.5, fontweight="bold", color="#1a1a1a", zorder=4)
-        ax.text(x + w / 2, y + 0.15, sub, ha="center", va="bottom", fontsize=7.5, color="#444444", zorder=4)
-
-    for a, b in [("gen", "had"), ("had", "sim"), ("sim", "dig"), ("dig", "trk")]:
-        xa, ya, wa, ha = stages[a][:4]
-        xb, yb, wb, hb = stages[b][:4]
-        ax.add_patch(FancyArrowPatch(
-            (xa + wa, ya + ha / 2), (xb, yb + hb / 2),
-            arrowstyle="-|>", mutation_scale=11, lw=1.4, color="#333333", zorder=5,
-        ))
-
-    ax.add_patch(FancyBboxPatch(
-        (0.08, 0.08), 4.02, 0.56, boxstyle="round,pad=0.0,rounding_size=0.07",
-        lw=1.2, edgecolor="#0072B2", facecolor="#eef5fb", zorder=3,
-    ))
-    ax.text(2.09, 0.36, "Unlabelled SM Pretraining Split: 1,499,999 Events\n(500k $t\\bar{t}$, 500k ggF $H$, 500k $HH$; strictly 0 BSM)",
-            ha="center", va="center", fontsize=7.9, color="#111111", fontweight="bold")
-
-    ax.add_patch(FancyBboxPatch(
-        (4.30, 0.08), 4.02, 0.56, boxstyle="round,pad=0.0,rounding_size=0.07",
-        lw=1.2, edgecolor="#009E73", facecolor="#eefaf5", zorder=3,
-    ))
-    ax.text(6.31, 0.36, "Disjoint Downstream Evaluation Split: 1,693,962 Events\n(1.50M SM + 94.0k Displaced Higgs Portal + 100k Hidden Valley)",
-            ha="center", va="center", fontsize=7.9, color="#111111", fontweight="bold")
-
-    # Clean orthogonal bus routing from bottom of ACTS container into the two disjoint Parquet splits
-    ax.plot([7.42, 7.42], [0.94, 0.78], color="#333333", lw=1.35, zorder=5)
-    ax.plot([2.09, 7.42], [0.78, 0.78], color="#333333", lw=1.35, zorder=5)
-    ax.add_patch(FancyArrowPatch((2.09, 0.78), (2.09, 0.64), arrowstyle="-|>", mutation_scale=10, lw=1.35, color="#0072B2", zorder=5))
-    ax.add_patch(FancyArrowPatch((6.31, 0.78), (6.31, 0.64), arrowstyle="-|>", mutation_scale=10, lw=1.35, color="#009E73", zorder=5))
-
-    save_all(fig, "fig_colliderml_pipeline", fig_dir, paper_img_dir, overleaf_img_dir)
-    plt.close(fig)
-
-
-def plot_pretraining_infographic(fig_dir: Path, paper_img_dir: Path, overleaf_img_dir: Path):
-    fw, fh = 8.5, 3.35
-    fig = plt.figure(figsize=(fw, fh))
-    ax = fig.add_axes([0, 0, 1, 1])
-    ax.set_xlim(0, fw)
-    ax.set_ylim(0, fh)
-    ax.axis("off")
-
-    lanes = [
-        (2.30, "#009E73", "#eefaf5", "(a) Continuous Contrastive SSL & SupCon",
-         "7-D Perigee Tracks\n$\\mathbf{X} \\in \\mathbb{R}^{N \\times 7}$", "Kinematic Views\n(or SM Labels)",
-         "Shared 8L/8H Pre-LN\nSet Transformer", "Event Latent\n$\\mathbf{z} \\in \\mathbb{R}^D$ (Kept)",
-         "Proj. Head $g(\\mathbf{z}) \\to S^{63}$\nInfoNCE (Discarded)"),
-        (1.20, "#E69F00", "#fdf7eb", "(b) Contextual VQ-VAE ($K=8192$) Tokenised SSL",
-         "6-D Rel. Tracks\n$\\mathbf{Y} \\in \\mathbb{R}^{N \\times 6}$", "Frozen VQ-VAE\nToken IDs $k_{ij}^*$",
-         "Shared 8L/8H Pre-LN\nSet Transformer", "Event Latent\n$\\mathbf{z} \\in \\mathbb{R}^D$ (Kept)",
-         "Proj. Head $g(\\mathbf{z}) \\to S^{63}$\nInfoNCE (Discarded)"),
-        (0.10, "#7570b3", "#f3f2fa", "(c) Event-Summary Autoencoding (Transformer / MLP)",
-         "Tracks $\\mathbf{X}$ or\n28-D Summary $\\mathbf{y}$", "Standardised\nInput Layer",
-         "Set Transformer\nor MLP Encoder", "Event Latent\n$\\mathbf{z} \\in \\mathbb{R}^D$ (Kept)",
-         "3-Layer MLP Decoder\n28-D MSE (Discarded)"),
-    ]
-
-    xs = [0.12, 1.72, 3.32, 5.18, 6.72]
-    ws = [1.38, 1.38, 1.64, 1.32, 1.62]
-    bh = 0.72
-
-    for y0, col, bg, header, b1, b2, b3, b4, b5 in lanes:
-        ax.text(0.12, y0 + bh + 0.07, header, ha="left", va="bottom", fontsize=8.6, fontweight="bold", color=col)
-        texts = [b1, b2, b3, b4, b5]
-        for idx, (x, w, txt) in enumerate(zip(xs, ws, texts)):
-            is_kept = (idx == 3)
-            is_disc = (idx == 4)
-            ax.add_patch(FancyBboxPatch(
-                (x, y0), w, bh, boxstyle="round,pad=0.0,rounding_size=0.07",
-                lw=(1.7 if is_kept else 1.15),
-                ls=("--" if is_disc else "-"),
-                edgecolor=(col if (is_kept or idx == 2) else ("#777777" if is_disc else "#444444")),
-                facecolor=(bg if is_kept else ("#f8f8f8" if is_disc else "white")),
-            ))
-            ax.text(x + w / 2, y0 + bh / 2, txt, ha="center", va="center",
-                    fontsize=7.5, fontweight=("bold" if is_kept or idx == 2 else "normal"),
-                    color=("#555555" if is_disc else "#1a1a1a"))
-            if idx < 4:
-                ax.add_patch(FancyArrowPatch(
-                    (x + w, y0 + bh / 2), (xs[idx + 1], y0 + bh / 2),
-                    arrowstyle="-|>", mutation_scale=10, lw=1.2, color="#444444",
-                ))
-
-    save_all(fig, "fig_pretraining_infographic", fig_dir, paper_img_dir, overleaf_img_dir)
-    plt.close(fig)
+def build_architecture_diagrams(fig_dir: Path, paper_img_dir: Path, overleaf_img_dir: Path):
+    import subprocess
+    script = Path(__file__).resolve().parent / "architecture_diagrams" / "build_diagrams.sh"
+    subprocess.run(
+        [str(script), str(fig_dir), str(paper_img_dir), str(overleaf_img_dir)],
+        check=True,
+    )
 
 
 def _symlog(x: np.ndarray) -> np.ndarray:
@@ -1055,8 +940,7 @@ def main():
     paper_img_dir = args.paper_dir / "images"
     overleaf_img_dir = args.overleaf_dir / "images"
 
-    plot_colliderml_pipeline(fig_dir, paper_img_dir, overleaf_img_dir)
-    plot_pretraining_infographic(fig_dir, paper_img_dir, overleaf_img_dir)
+    build_architecture_diagrams(fig_dir, paper_img_dir, overleaf_img_dir)
     plot_dataset_distributions(args.cache_dir, args.eval_parquet, fig_dir, paper_img_dir, overleaf_img_dir)
     plot_latent_pca_and_d2_crowding(res_dir / "embeddings_v3", fig_dir, paper_img_dir, overleaf_img_dir)
     plot_probe_scaling_and_label_efficiency(res_dir / "probes_v3", fig_dir, paper_img_dir, overleaf_img_dir)

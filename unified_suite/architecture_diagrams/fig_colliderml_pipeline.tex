@@ -1,0 +1,36 @@
+% Fig. 1 (fig_colliderml_pipeline.pdf): ColliderML pu0 track production & disjoint Parquet split.
+\documentclass[border=4pt]{standalone}
+\usepackage{fontspec}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,calc,shapes.geometric}
+\input{fm_pipeline_style}
+\begin{document}
+\begin{tikzpicture}[pipe]
+\def\stagew{2.55}
+\def\cA{0.0} \def\cB{3.65} \def\cC{7.30} \def\bus{9.50} \def\cD{12.50}
+\def\rT{1.72} \def\rB{-1.72}
+
+% Production spine
+\node[rowlabel=colneutral] at (\cA-1.27, 1.58) {ColliderML Release 1 (\texttt{pu0}, $\langle\mu\rangle = 0$)};
+\pipestage{p1}{\cA,0}{colneutral}{$pp$ Collision}{\IconCollisionLLP}{$14\text{ TeV}$, prompt $+$ LLP}
+\pipestage{p2}{\cB,0}{colneutral}{Geant4 $+$ ODD}{\IconODDDetector}{$3\text{ T}$, $c\tau_0 > 1\,\mu\text{m}$}
+\pipestage{p3}{\cC,0}{colneutral}{ACTS CKF fit}{\IconPerigeeTracks}{inside-out, $p \le 7\text{ TeV}$}
+
+% Disjoint Parquet split cards
+\pipestagekept{s1}{\cD,\rT}{colsup}{SM pretraining}{\IconSMPool}{$1.50\text{M}$ SM, $0$ BSM}
+\pipestagekept{s2}{\cD,\rB}{colbsm}{Disjoint evaluation}{\IconEvalPool}{$1.50\text{M}$ SM, $194\text{k}$ BSM}
+
+% Spine flows + branching bus
+\flowcount{p1.east}{p2.west}{colneutral}{particles}{}
+\flowcount{p2.east}{p3.west}{colneutral}{silicon}{hits}
+\draw[line width=0.95pt, colneutral] (p3.east) -- node[annot, text=black!78, above=1.5pt] {$3.19\text{M}$}
+  node[annot, text=black!78, below=1.5pt] {events} (\bus,0);
+\draw[line width=0.95pt, colneutral, rounded corners=4pt] (\bus,\rT) -- (\bus,\rB);
+\draw[flow=colsup] (\bus,\rT) -- node[annot, pos=0.47, above=2pt, text=colsup!85!black] {\texttt{training\_pu0}} (s1.west);
+\draw[flow=colbsm] (\bus,\rB) -- node[annot, pos=0.47, below=2pt, text=colbsm!85!black] {\texttt{evaluation\_pu0}} (s2.west);
+
+% Zero-overlap badge between splits
+\draw[black!45, line width=0.6pt, dash pattern=on 2pt off 1.5pt, <->]
+  ($(s1.south)+(0,-0.06)$) -- node[fill=white, inner sep=1.8pt, annot, text=black!80] {$0$ shared $(\texttt{label}, \texttt{event\_id})$} ($(s2.north)+(0,0.06)$);
+\end{tikzpicture}
+\end{document}

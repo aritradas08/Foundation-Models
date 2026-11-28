@@ -99,7 +99,7 @@ ColliderML Release 1~\cite{ColliderML,ColliderMLDataset} simulates $\sqrt{s} = 1
 \begin{figure}[t]
     \centering
     \includegraphics[width=0.97\textwidth]{fig_colliderml_pipeline.pdf}
-    \caption{ColliderML Release 1 zero-pileup (\texttt{pu0}) track production chain and disjoint Parquet benchmark split. All pretraining encoders, tokenisers, and scalers are fit exclusively on the $1.50\text{M}$-event Standard Model split without BSM exposure.}
+    \caption{ColliderML Release 1 zero-pileup (\texttt{pu0}) track production chain and disjoint Parquet benchmark split. Reconstructed helical tracks are capped at the kinematic beam limit $p \le 7\text{ TeV}$ and partitioned with zero shared $(\texttt{label}, \texttt{event\_id})$ events between the $1.50\text{M}$-event SM pretraining split and the $1.69\text{M}$-event evaluation split.}
     \label{fig:pipeline}
 \end{figure}
 
@@ -142,7 +142,7 @@ An event encoder $f_\theta : \mathcal{X} \to \mathbb{R}^D$ maps a variable-lengt
 \begin{figure}[t]
     \centering
     \includegraphics[width=0.97\textwidth]{fig_pretraining_infographic.pdf}
-    \caption{Unified overview of the three representation-learning paradigms evaluated across bottleneck dimensions $D \in \{2, 4, 8, 16, 32, 64\}$. Dashed blocks are used solely for pretraining loss computation and discarded prior to downstream probing and Kernel NPLM testing on $\mathbf{z} \in \mathbb{R}^D$.}
+    \caption{Training pipelines across the four representation-learning stages on the SM pretraining split. The contextual VQ-VAE track tokeniser ($K = 8192$, double reconstruction weight on $d_0$ and $z_0$) supplies frozen discrete indices $k_{ij}^*$ to tokenised contrastive learning (\texttt{ssl\_tokens}). Continuous contrastive (\texttt{ssl\_kinematic}), supervised contrastive (\texttt{supcon}), and tokenised contrastive models share the $S^{63}$ InfoNCE projection head across all bottleneck widths, alongside event-summary autoencoders (\texttt{ae\_transformer}, \texttt{ae\_mlp}). Solid highlighted cards mark kept frozen representations $\mathbf{z} \in \mathbb{R}^D$, whereas dashed modules in the shaded right column are discarded after pretraining.}
     \label{fig:pretrain_info}
 \end{figure}
 
@@ -261,7 +261,14 @@ Scaling across $D \in \{2, 4, 8, 16, 32, 64\}$ in Fig.~\ref{fig:probe_scaling} a
 \subsection{Fixed-$N_D$ Formulation and $10,000$-Null Calibration}
 \label{sec:nplm_calibration}
 
-Kernel NPLM~\cite{NPLM2019,NPLM2021,KernelNPLM2022} tests whether an experimental dataset $\mathcal{D}$ of size $N_D$ deviates from an SM reference $\mathcal{R}$ of size $N_R$ using Nystr\"om kernel logistic regression $f_{\mathbf{w}}(\mathbf{x}) = \sum_{m=1}^M w_m K(\mathbf{x}, c_m)$ with Gaussian bandwidth $\sigma$ ($q = 0.90$ pairwise distance quantile on $\mathcal{R}$, $M = 316$ centres, $\lambda = 10^{-6}$):
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=0.97\textwidth]{fig_nplm_infographic.pdf}
+    \caption{Fixed-$N_D$ shape-only Kernel NPLM two-sample testing and empirical calibration pipeline. Top: for each random draw of $(\mathcal{R}, \mathcal{D})$ on frozen $\mathcal{R}$-standardised embeddings $\mathbf{z} \in \mathbb{R}^D$, Nystr\"om kernel logistic regression ($M = 316$ centres, $q = 0.90$) fits the log-density ratio $f_{\mathbf{w}}(\mathbf{z})$ in four to five \texttt{float64} GPU Newton steps ($\sim 30\text{ ms}$) to evaluate the extended log-likelihood ratio $t_{\mathbf{w}}$ with $t_{\text{rate}} \equiv 0$. Bottom: per benchmark representation, $5,000$ SM-versus-SM calibration nulls determine exact order-statistic thresholds $t_{1-\alpha}$, $5,000$ independent validation nulls verify false-positive rate control, and $200$ signal-injected $(1-f)\text{SM} + f\text{BSM}$ toys measure calibrated discovery power and standardised median shift $\text{SNR}$.}
+    \label{fig:nplm_info}
+\end{figure}
+
+Kernel NPLM~\cite{NPLM2019,NPLM2021,KernelNPLM2022} tests whether an experimental dataset $\mathcal{D}$ of size $N_D$ deviates from an SM reference $\mathcal{R}$ of size $N_R$ (Fig.~\ref{fig:nplm_info}) using Nystr\"om kernel logistic regression $f_{\mathbf{w}}(\mathbf{x}) = \sum_{m=1}^M w_m K(\mathbf{x}, c_m)$ with Gaussian bandwidth $\sigma$ ($q = 0.90$ pairwise distance quantile on $\mathcal{R}$, $M = 316$ centres, $\lambda = 10^{-6}$):
 \begin{equation}
     \mathcal{J}(\mathbf{w}) = \sum_{\mathbf{x} \in \mathcal{R}} \log\big(1 + e^{f_{\mathbf{w}}(\mathbf{x})}\big) + \frac{N_R}{N_B}\sum_{\mathbf{y} \in \mathcal{D}} \log\big(1 + e^{-f_{\mathbf{w}}(\mathbf{y})}\big) + \frac{\lambda}{2}\,\mathbf{w}^\top K_{MM}\mathbf{w} ,
 \end{equation}
