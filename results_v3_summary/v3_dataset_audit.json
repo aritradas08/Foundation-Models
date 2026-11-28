@@ -1,0 +1,23 @@
+{
+  "train_parquet": "/global/cfs/cdirs/m4958/usr/aritra08/paper1/dataset/data/training_pu0.parquet",
+  "eval_parquet": "/global/cfs/cdirs/m4958/usr/aritra08/paper1/dataset/data/evaluation_pu0.parquet",
+  "train_total_rows": 1693962,
+  "train_sm_used_rows": 1499999,
+  "eval_total_rows": 1693962,
+  "eval_sm_rows": 1499999,
+  "sm_composite_key_overlap": 0,
+  "train_class_counts_raw": {
+    "0": 499999,
+    "1": 500000,
+    "2": 500000,
+    "3": 93963,
+    "4": 100000
+  },
+  "eval_class_counts": {
+    "0": 499999,
+    "1": 500000,
+    "2": 500000,
+    "3": 93963,
+    "4": 100000
+  }
+}

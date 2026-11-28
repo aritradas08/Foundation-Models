@@ -1,0 +1,9 @@
+stage,category,n_tasks,gpu_hours,avg_gpu_watts,gpu_energy_kwh,it_energy_kwh,facility_kwh_pue1p08,facility_kwh_pue1p20,co2e_kg_nersc_lbnl,co2e_kg_camx_cc,notes
+Contextual VQ-VAE Tokeniser (K=8192) & Token Caching,pretrain_vqvae,1,0.789,265.0,0.209,0.245,0.265,0.294,0.056,0.071,15-epoch SM-only VQ-VAE + 3.19M-event token/fidelity extraction
+"Continuous Contrastive SSL (D=2..64, Controls & 3 Seeds)",pretrain_ssl_kinematic,11,17.569,249.0,4.374,5.182,5.597,6.219,1.175,1.492,11 Set Transformer models (20 epochs on 1.50M SM events + 1.69M extraction)
+"Tokenised Contrastive SSL (D=2..64, S1 Control & 3 Seeds)",pretrain_ssl_tokens,9,13.297,259.8,3.454,4.066,4.391,4.879,0.922,1.171,9 Token Set Transformer models (12-20 epochs on 1.50M SM events + extraction)
+Supervised Contrastive Reference (D=2..64 & S1 Control),pretrain_supcon,7,5.855,240.7,1.41,1.679,1.813,2.015,0.381,0.484,7 label-informed Set Transformer reference models (15 epochs + extraction)
+"Event-Summary Autoencoders (Transformer & MLP, D=2..64)",pretrain_ae_transformer,12,7.543,250.1,1.886,2.233,2.412,2.68,0.506,0.643,6 Set Transformer AEs (20 ep) + 6 MLP AEs (40 ep) + extraction
+Direct 3-Level Classifiers & Low-Label Scratch Baselines,supervised_3level,44,3.931,257.4,1.012,1.193,1.288,1.431,0.27,0.343,4 full 1.50M-SM direct classifiers + 40 budgeted from-scratch runs (100..100k)
+Downstream Linear/MLP Probes & Two-Stage LP-FT Curves,probes_and_lpft,96,1.188,185.0,0.22,0.275,0.296,0.329,0.062,0.079,56 paired linear/MLP/transfer probe suites + 40 two-stage LP-FT fine-tuning runs
+"Calibrated Kernel NPLM (56-Model Sweep, 10k Nulls, N_D Scaling & Controls)",nplm_highstats,109,6.968,275.0,1.916,2.237,2.416,2.684,0.507,0.644,"56x250-null sweeps + 13x10,000-null calibrations + 40 N_D-scaling points (to 480k) + controls"
