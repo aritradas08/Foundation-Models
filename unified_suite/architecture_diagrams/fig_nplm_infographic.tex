@@ -13,39 +13,39 @@
 
 \begin{document}
 \begin{tikzpicture}[pipe]
-\def\stagew{2.52}
+\def\stagew{2.58}
 \def\stageh{2.78}
-\def\cZ{0.0} \def\cA{3.66} \def\cB{7.32} \def\cC{10.98} \def\cD{14.64}
-\def\bT{-2.32} \def\bB{-5.52}
+\def\cZ{0.0} \def\cA{3.76} \def\cB{7.52} \def\cC{11.28} \def\cD{15.04}
+\def\bT{-2.34} \def\bB{-5.54}
 
-% Top spine: single fixed-N_D two-sample fit (~30 ms on GPU)
-\node[rowlabel=colneutral] at (\cZ-1.26, 1.56) {Kernel NPLM shape-only two-sample test ($\sim 30\text{ ms}$ GPU Newton solve per toy)};
-\pipestagekept[0.96]{n0}{\cZ,0}{colssl}{Frozen\\embedding}{\IconEmbedSSL}{standardised on $\mathcal{R}$}
-\pipestage[0.96]{n1}{\cA,0}{colsup}{Reference \&\\Data split}{\IconNPLMSamples}{fixed $N_D = 100\text{k}$}
-\pipestage[0.96]{n2}{\cB,0}{colsup}{Nystr\"om\\RBF kernels}{\IconNystromKernels}{$M = 316$, $q = 0.90$}
-\pipestage[0.96]{n3}{\cC,0}{colbsm}{Newton\\KLR fit}{\IconKLRRatio}{\texttt{float64}, $\lambda K_{MM}$}
-\pipestage[0.96]{n4}{\cD,0}{colbsm}{Test statistic\\$t_{\mathbf{w}}$}{\IconLLRStat}{extended LLR}
+% Top spine: primary fixed-reference, fixed-N_D shape-only two-sample fit
+\node[rowlabel=colneutral] at (\cZ-1.29, 1.56) {Kernel NPLM shape-only two-sample test ($N_R = 500\text{k}$ fixed reference, $N_D = 100\text{k}$ per toy)};
+\pipestagekept[0.95]{n0}{\cZ,0}{colssl}{Frozen\\embedding}{\IconEmbedSSL}{$1.69\text{M}$ eval events}
+\pipestage[0.96]{n1}{\cA,0}{colsup}{Fixed $\mathcal{R}$ \&\\toy sample $\mathcal{D}$}{\IconNPLMSamples}{disjoint $\mathcal{D}$, fixed $N_D$}
+\pipestage[0.96]{n2}{\cB,0}{colsup}{$\mathcal{R}$-scaler \&\\Nystr\"om RBF}{\IconNystromKernels}{$M = 316$, $q = 0.90$}
+\pipestage[0.96]{n3}{\cC,0}{colbsm}{Damped Newton\\KLR solve}{\IconKLRRatio}{norm.\ loss $+$ $\lambda K_{MM}$}
+\pipestage[0.96]{n4}{\cD,0}{colbsm}{Test statistic\\$t_{\mathbf{w}}$}{\IconLLRStat}{extended LLR ($t_{\text{rate}}\equiv 0$)}
 
 \flowcount{n0.east}{n1.west}{colsup}{$\mathbf{z}$}{}
-\flowcount{n1.east}{n2.west}{colsup}{RBF}{$K$}
-\flowcount{n2.east}{n3.west}{colbsm}{$\mathbf{w} \in \mathbb{R}^M$}{}
-\flowcount{n3.east}{n4.west}{colbsm}{$f_{\mathbf{w}}(\mathbf{z})$}{}
+\flowcount{n1.east}{n2.west}{colsup}{$(\mathcal{R}, \mathcal{D})$}{}
+\flowcount{n2.east}{n3.west}{colbsm}{$K_{NM}$}{$K_{MM}$}
+\flowcount{n3.east}{n4.west}{colbsm}{$\hat{\mathbf{w}}$}{$f_{\hat{\mathbf{w}}}(\mathbf{z})$}
 
 % Bottom shaded band: Empirical calibration & discovery across toy ensembles
-\fill[black!3.8, rounded corners=6pt] (\cZ-1.26,\bT) rectangle (\cD+1.26,\bB);
-\node[font=\small\bfseries, align=center, text=black!85] at (0.45,{(\bT+\bB)/2 + 0.20}) {Empirical\\calibration\\\& discovery};
-\node[annot, align=center] at (0.45,{(\bT+\bB)/2 - 0.68}) {$10,200$ GPU toys\\per benchmark};
+\fill[black!3.8, rounded corners=6pt] (\cZ-1.29,\bT) rectangle (\cD+1.72,\bB);
+\node[font=\small\bfseries, align=center, text=black!85] at (0.42,{(\bT+\bB)/2 + 0.22}) {Empirical\\calibration\\\& discovery};
+\node[annot, align=center] at (0.42,{(\bT+\bB)/2 - 0.68}) {$11,600$ GPU fits\\per $10\text{k}$ model};
 
-\calcell{4.55}{1}{Calibration nulls}{\IconCalNulls}{$5,000$ SM toys $\to$ cut $t_{1-\alpha}$}
-\calcell{9.25}{2}{Validation nulls}{\IconValNulls}{$5,000$ new SM toys $\to$ FPR}
-\calcell{13.95}{3}{Signal injection toys}{\IconSigPowerSNR}{$200$ $(\text{SM}+\text{BSM})$ toys $\to$ Power, SNR}
+\calcell{4.70}{1}{Calibration nulls}{\IconCalNulls}{$5,000$ SM toys $\to$ cut $t_{1-\alpha}$}
+\calcell{9.65}{2}{Validation nulls}{\IconValNulls}{$5,000$ new SM toys $\to$ cond.\ FPR}
+\calcell{14.55}{3}{Signal injection toys}{\IconSigPowerSNR}{$200$ $(\text{SM}+\text{BSM})$ toys $\to$ Power, SNR}
 
-% Dashed links from sample split & scalar statistic into ensemble band
+% Dashed links: keep R, scaler, and centres fixed; resample toy D from remaining pool
 \draw[black!45, line width=0.65pt, dash pattern=on 2.2pt off 1.6pt, rounded corners=3pt]
   (n1.south) -- (\cA,-1.84) -- (\cD,-1.84) -- (n4.south);
-\draw[link] (4.55,-1.84) -- (4.55,\bT);
-\draw[link] (9.25,-1.84) -- (9.25,\bT);
-\draw[link] (13.95,-1.84) -- (13.95,\bT);
-\node[annot, fill=white, inner sep=1.8pt] at (9.15,-1.84) {repeat fit across disjoint random draws of $(\mathcal{R}, \mathcal{D})$};
+\draw[link] (4.70,-1.84) -- (4.70,\bT);
+\draw[link] (9.65,-1.84) -- (9.65,\bT);
+\draw[link] (14.55,-1.84) -- (14.55,\bT);
+\node[annot, fill=white, inner sep=1.8pt] at (9.40,-1.84) {keep $\mathcal{R}$, scaler, and centres fixed; resample toy $\mathcal{D}$ from remaining pool};
 \end{tikzpicture}
 \end{document}

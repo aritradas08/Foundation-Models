@@ -314,10 +314,24 @@ def plot_latent_pca_and_d2_crowding(embed_dir: Path, fig_dir: Path, paper_img_di
         ("ssl_tokens_d2_proj2", "ssl_tokens_d2"),
     ]
     if all((embed_dir / f"{a}.npz").exists() and (embed_dir / f"{b}.npz").exists() for a, b in d2_pairs):
-        fig, axes = plt.subplots(1, 3, figsize=(14.4, 4.3))
+        probe_csv = embed_dir.parent / "probes_v3" / "probe_summary_v3.csv"
+        p_lookup = pd.read_csv(probe_csv).set_index("model") if probe_csv.exists() else None
+
+        def _d2_stat(m: str, default_er: float, default_acc: float) -> tuple[float, float]:
+            if p_lookup is not None and m in p_lookup.index:
+                r = p_lookup.loc[m]
+                return float(r["erank_sm"]), 100.0 * float(r["sm3_linear_acc"])
+            return default_er, default_acc
+
+        er_tp2, acc_tp2 = _d2_stat("ssl_tokens_d2_proj2", 1.02, 50.6)
+        er_t64, acc_t64 = _d2_stat("ssl_tokens_d2", 1.87, 60.7)
+        er_kp2, _ = _d2_stat("ssl_kinematic_d2_proj2", 1.01, 33.5)
+        er_k64, _ = _d2_stat("ssl_kinematic_d2", 1.97, 34.5)
+
+        fig, axes = plt.subplots(1, 3, figsize=(14.6, 4.35))
         panel_cfgs = [
-            ("ssl_tokens_d2_proj2", "(a) Token SSL ($D=2$, $g: \\mathbb{R}^2 \\to S^1$)\nCircle-Crowded ($\\mathrm{erank}_{\\mathrm{SM}}=1.02$, Acc $50.6\\%$)"),
-            ("ssl_tokens_d2", "(b) Token SSL ($D=2$, $g: \\mathbb{R}^2 \\to S^{63}$)\nUncrowded 2-D Plane ($\\mathrm{erank}_{\\mathrm{SM}}=1.87$, Acc $60.7\\%$)"),
+            ("ssl_tokens_d2_proj2", f"(a) Pre-Projection $\\mathbf{{z}}$ ($D=2$, $g: \\mathbb{{R}}^2 \\to S^1$)\nCircle-Crowded ($\\mathrm{{erank}}_{{\\mathrm{{SM}}}}={er_tp2:.2f}$, Acc ${acc_tp2:.1f}\\%$)"),
+            ("ssl_tokens_d2", f"(b) Pre-Projection $\\mathbf{{z}}$ ($D=2$, $g: \\mathbb{{R}}^2 \\to S^{{63}}$)\nUncrowded 2-D Plane ($\\mathrm{{erank}}_{{\\mathrm{{SM}}}}={er_t64:.2f}$, Acc ${acc_t64:.1f}\\%$)"),
         ]
         cls_d2 = [(0, "$t\\bar{t}$", "#0072B2"), (1, "ggF $H$", "#009E73"), (2, "$HH$", "#E69F00")]
         for ax, (mname, title) in zip(axes[:2], panel_cfgs):
@@ -332,22 +346,24 @@ def plot_latent_pca_and_d2_crowding(embed_dir: Path, fig_dir: Path, paper_img_di
                 zc = (np.array(d["z"][ic], dtype=np.float32) - mu) / sd
                 ax.scatter(zc[:, 0], zc[:, 1], s=5, c=col, alpha=0.25, label=clbl, rasterized=True)
             qlo, qhi = np.percentile((z_sm - mu) / sd, [1.0, 99.0], axis=0)
-            ax.set_xlim(qlo[0] - 0.4, qhi[0] + 0.4)
-            ax.set_ylim(qlo[1] - 0.4, qhi[1] + 0.4)
-            ax.set_xlabel("Standardised $z_1$ (Direct, No PCA)", fontsize=10.2)
-            ax.set_ylabel("Standardised $z_2$ (Direct, No PCA)", fontsize=10.2)
-            ax.set_title(title, fontsize=9.8, fontweight="bold")
+            lim = max(abs(qlo[0]), abs(qhi[0]), abs(qlo[1]), abs(qhi[1])) + 0.35
+            ax.set_xlim(-lim, lim)
+            ax.set_ylim(-lim, lim)
+            ax.set_aspect("equal", adjustable="box")
+            ax.set_xlabel("Standardised $z_1$ (Pre-Projection, No PCA)", fontsize=10.0)
+            ax.set_ylabel("Standardised $z_2$ (Pre-Projection, No PCA)", fontsize=10.0)
+            ax.set_title(title, fontsize=9.6, fontweight="bold")
             ax.grid(True, alpha=0.3)
             del d
             gc.collect()
-        axes[0].legend(frameon=True, facecolor="white", fontsize=8.5, loc="upper right", markerscale=2.0)
+        axes[0].legend(frameon=True, facecolor="white", fontsize=8.3, loc="upper right", markerscale=2.0)
 
         ax2 = axes[2]
         for mname, lbl, col, ls in [
-            ("ssl_kinematic_d2_proj2", "Kinematic SSL ($g \\to S^1$, erank 1.01)", "#009E73", "--"),
-            ("ssl_kinematic_d2", "Kinematic SSL ($g \\to S^{63}$, erank 1.97)", "#009E73", "-"),
-            ("ssl_tokens_d2_proj2", "Token SSL ($g \\to S^1$, erank 1.02)", "#E69F00", "--"),
-            ("ssl_tokens_d2", "Token SSL ($g \\to S^{63}$, erank 1.87)", "#E69F00", "-"),
+            ("ssl_kinematic_d2_proj2", f"Kinematic SSL ($g \\to S^1$, erank {er_kp2:.2f})", "#009E73", "--"),
+            ("ssl_kinematic_d2", f"Kinematic SSL ($g \\to S^{{63}}$, erank {er_k64:.2f})", "#009E73", "-"),
+            ("ssl_tokens_d2_proj2", f"Token SSL ($g \\to S^1$, erank {er_tp2:.2f})", "#E69F00", "--"),
+            ("ssl_tokens_d2", f"Token SSL ($g \\to S^{{63}}$, erank {er_t64:.2f})", "#E69F00", "-"),
         ]:
             d = np.load(embed_dir / f"{mname}.npz", mmap_mode="r")
             labels = np.array(d["labels"])
@@ -358,10 +374,11 @@ def plot_latent_pca_and_d2_crowding(embed_dir: Path, fig_dir: Path, paper_img_di
             ax2.hist(ang, bins=72, range=(-np.pi, np.pi), density=True, histtype="step", lw=1.9, color=col, ls=ls, label=lbl)
             del d
         ax2.axhline(1.0 / (2.0 * np.pi), color="#666666", ls=":", lw=1.1, label="Isotropic 2-D ($1/2\\pi$)")
-        ax2.set_xlabel(r"Embedding Polar Angle $\theta = \mathrm{atan2}(z_2, z_1)$ [rad]", fontsize=10.2)
-        ax2.set_ylabel("Angular Density", fontsize=10.2)
-        ax2.set_title("(c) Polar Angle Collapse ($S^1$ vs $S^{63}$ Head)", fontsize=9.8, fontweight="bold")
-        ax2.legend(frameon=True, facecolor="white", fontsize=7.6, loc="upper right")
+        ax2.set_ylim(0.0, ax2.get_ylim()[1] * 1.32)
+        ax2.set_xlabel(r"Mean-Centred Angle $\theta = \mathrm{atan2}(z_2, z_1)$ [rad]", fontsize=10.0)
+        ax2.set_ylabel("Angular Density", fontsize=10.0)
+        ax2.set_title("(c) Pre-Projection Polar Angle ($S^1$ vs $S^{63}$ Head)", fontsize=9.6, fontweight="bold")
+        ax2.legend(frameon=True, facecolor="white", framealpha=0.92, fontsize=7.3, loc="upper left")
         ax2.grid(True, alpha=0.3)
 
         fig.tight_layout()
@@ -400,7 +417,8 @@ def plot_probe_scaling_and_label_efficiency(probe_dir: Path, fig_dir: Path, pape
             seed_rows = df[df["model"].isin([f"{fam}_d64", f"{fam}_d64_s1", f"{fam}_d64_s2"])]
             if len(seed_rows) >= 2:
                 ax.errorbar([64], [seed_rows[col].mean()], yerr=[seed_rows[col].std(ddof=1)],
-                            fmt="none", ecolor=MODEL_COLORS.get(fam, "black"), elinewidth=1.6, capsize=3.5)
+                            fmt="D", ms=4.2, mfc="white", mec=MODEL_COLORS.get(fam, "black"),
+                            ecolor=MODEL_COLORS.get(fam, "black"), elinewidth=1.6, capsize=3.5, zorder=6)
 
         for ref_m, ref_lbl, ref_col, ref_ls in [
             ("supervised_e2e_d64", "Direct Supervised (D=64)", "#003f5c", ":"),
@@ -512,7 +530,9 @@ def plot_nplm_figures(nplm_dir: Path, fig_dir: Path, paper_img_dir: Path, overle
         for jp in sorted((nplm_dir / "highstats_10k").glob("*_highstats_10k.json")):
             jd = json.loads(jp.read_text())
             m = jd["model"]
-            if "null_calibration" in jd:
+            if "null_calibration_10k" in jd:
+                null_stats[m] = (float(jd["null_calibration_10k"]["mean"]), float(jd["null_calibration_10k"]["std"]))
+            elif "null_calibration" in jd:
                 null_stats[m] = (float(jd["null_calibration"]["mean"]), float(jd["null_calibration"]["std"]))
             elif "cal_mean" in jd:
                 null_stats[m] = (float(jd["cal_mean"]), float(jd["cal_std"]))
@@ -806,15 +826,20 @@ def plot_nd_scaling_v3(nplm_dir: Path, fig_dir: Path, paper_img_dir: Path, overl
         ax_bot = axes[1, col]
         ax_top.axhline(0.01, color="#666666", ls=":", lw=1.0)
         ax_bot.axhline(0.0, color="#666666", ls="--", lw=1.0)
-        ax_bot.axhspan(-1.0, 1.0, color="#e8e8e8", alpha=0.6, label="Null $H_0$ ($\\pm 1\\sigma$)")
-        ax_bot.axhline(3.0, color="#333333", ls=":", lw=1.2, label="$3\\sigma$ shift reference")
+        ax_bot.axhspan(-1.0, 1.0, color="#e8e8e8", alpha=0.6, label="Null $H_0$ ($\\pm 1$ SD)")
+        ax_bot.axhline(3.0, color="#333333", ls=":", lw=1.2, label="Three null SDs ($\\mathrm{SNR}=3$)")
 
         for mname, mlbl, color, ls, mk in plot_models:
             if mname not in res:
                 continue
-            p_050 = [res[mname][str(nd)]["signals"][sname]["0.0050"]["power_1e2"] for nd in nds if str(nd) in res[mname]]
-            xs_m = [nd / 1e3 for nd in nds if str(nd) in res[mname]]
+            valid_nds = [nd for nd in nds if str(nd) in res[mname]]
+            xs_m = [nd / 1e3 for nd in valid_nds]
+            p_050 = [res[mname][str(nd)]["signals"][sname]["0.0050"]["power_1e2"] for nd in valid_nds]
+            ci_050 = [res[mname][str(nd)]["signals"][sname]["0.0050"].get("power_1e2_ci95", [p, p]) for nd, p in zip(valid_nds, p_050)]
+            p_lo = [c[0] for c in ci_050]
+            p_hi = [c[1] for c in ci_050]
             ax_top.plot(xs_m, p_050, color=color, ls=ls, marker=mk, ms=5.2, lw=1.95, label=mlbl)
+            ax_top.fill_between(xs_m, p_lo, p_hi, color=color, alpha=0.10)
 
             snr_025 = [res[mname][str(nd)]["signals"][sname]["0.0025"]["snr"] for nd in nds if str(nd) in res[mname]]
             q16_025 = [res[mname][str(nd)]["signals"][sname]["0.0025"]["snr_q16"] for nd in nds if str(nd) in res[mname]]

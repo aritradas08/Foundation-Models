@@ -43,7 +43,7 @@ def poly(points: list[tuple[float, float]], style: str) -> str:
 # ==============================================================================
 
 def icon_collision_llp() -> list[str]:
-    """14 TeV pp beamline + primary vertex + prompt tracks + displaced LLP secondary vertex."""
+    """14 TeV pp beamline + primary vertex + prompt tracks + displaced LLP secondary vertex (lab L_xy)."""
     out = [
         "\\draw[black!32, line width=0.55pt, -{Latex[length=1.1mm, width=1.0mm]}] (-0.88,0) -- (-0.11,0);",
         "\\draw[black!32, line width=0.55pt, -{Latex[length=1.1mm, width=1.0mm]}] (0.88,0) -- (0.11,0);",
@@ -57,7 +57,7 @@ def icon_collision_llp() -> list[str]:
     out.append(smooth([(vx, vy), (0.62, 0.10), (0.86, -0.04)], "colbsm, line width=1.15pt"))
     out.append("\\fill[black!85] (0,0) circle (0.048);")
     out.append(dot(vx, vy, "colbsm", r=0.054))
-    out.append(f"\\node[annot, text=colbsm!85!black, anchor=south east] at ({f(vx+0.02)},{f(vy+0.05)}) {{$c\\tau_0$}};")
+    out.append(f"\\node[annot, text=colbsm!85!black, anchor=south east] at ({f(vx+0.02)},{f(vy+0.05)}) {{$L_{{xy}}$}};")
     return out
 
 
@@ -128,14 +128,15 @@ def icon_sm_pool() -> list[str]:
 
 
 def icon_eval_pool() -> list[str]:
-    """Disjoint evaluation split: 3 equal 500k SM pillars + HP and HV BSM test samples."""
+    """Disjoint evaluation split: 3 equal 500k SM pillars + proportionally scaled 94k HP and 100k HV bars (~1:5)."""
     out = []
     y0 = -0.32
     sm_bars = [(-0.78, "colsup!72"), (-0.49, "colssl!72"), (-0.20, "tA!78")]
     for x, col in sm_bars:
-        out.append(f"\\fill[{col}, rounded corners=1pt] ({f(x)},{f(y0)}) rectangle ++(0.21,0.55);")
-        out.append(f"\\draw[black!40, line width=0.3pt, rounded corners=1pt] ({f(x)},{f(y0)}) rectangle ++(0.21,0.55);")
-    bsm_bars = [(0.18, 0.27, "colbsm!88", "HP"), (0.54, 0.29, "colae!88", "HV")]
+        out.append(f"\\fill[{col}, rounded corners=1pt] ({f(x)},{f(y0)}) rectangle ++(0.21,0.56);")
+        out.append(f"\\draw[black!40, line width=0.3pt, rounded corners=1pt] ({f(x)},{f(y0)}) rectangle ++(0.21,0.56);")
+    # Proportional heights: 94k/500k * 0.56 = 0.105; 100k/500k * 0.56 = 0.112
+    bsm_bars = [(0.18, 0.11, "colbsm!88", "HP"), (0.54, 0.12, "colae!88", "HV")]
     for x, h, col, lbl in bsm_bars:
         out.append(f"\\fill[{col}, rounded corners=1pt] ({f(x)},{f(y0)}) rectangle ++(0.22,{f(h)});")
         out.append(f"\\draw[black!45, line width=0.35pt, rounded corners=1pt] ({f(x)},{f(y0)}) rectangle ++(0.22,{f(h)});")
@@ -240,50 +241,55 @@ def icon_vq_recon_loss() -> list[str]:
 
 
 def icon_kinematic_views() -> list[str]:
-    """Two positive views of the same event: global azimuthal rotation Delta Phi + perigee jitter + 10% drop."""
+    """SSL positive views (Delta Phi + jitter/drop, p<=7 TeV) or SupCon unaugmented SM class batch."""
     out = []
     for cx, dphi, drop_c, lbl in [(-0.44, 0.0, False, "$\\tilde{\\mathbf{X}}^{(1)}$"),
                                   (0.44, 0.68, True, "$\\tilde{\\mathbf{X}}^{(2)}$")]:
-        out.append(f"\\draw[black!18, line width=0.5pt] ({f(cx)},0.03) circle (0.34);")
+        out.append(f"\\draw[black!18, line width=0.5pt] ({f(cx)},0.06) circle (0.31);")
         for col, a0, curv in [("tA", 0.45, 0.25), ("tB", 2.45, -0.22), ("tC", 4.35, 0.20)]:
             if drop_c and col == "tC":
-                p1 = (cx + 0.31 * math.cos(a0 + dphi), 0.03 + 0.31 * math.sin(a0 + dphi))
-                out.append(poly([(cx, 0.03), p1], "black!28, line width=0.65pt, densely dotted"))
+                p1 = (cx + 0.29 * math.cos(a0 + dphi), 0.06 + 0.29 * math.sin(a0 + dphi))
+                out.append(poly([(cx, 0.06), p1], "black!28, line width=0.65pt, densely dotted"))
                 continue
             a1 = a0 + dphi
-            pm = (cx + 0.16 * math.cos(a1 - curv * 0.5), 0.03 + 0.16 * math.sin(a1 - curv * 0.5))
-            pe = (cx + 0.32 * math.cos(a1), 0.03 + 0.32 * math.sin(a1))
-            out.append(smooth([(cx, 0.03), pm, pe], f"{col}, line width=1.05pt"))
-            out.append(dot(pe[0], pe[1], col, r=0.036))
-        out.append(f"\\fill[black!78] ({f(cx)},0.03) circle (0.026);")
-        out.append(f"\\node[annot, anchor=north] at ({f(cx)},-0.32) {{{lbl}}};")
-    out.append("\\draw[colssl!85!black, line width=0.75pt, -{Latex[length=1.2mm, width=1.1mm]}] "
-               "(-0.14,0.31) to[bend left=28] node[annot, above=0.5pt, text=colssl!85!black] {$\\Delta\\Phi$} (0.14,0.31);")
+            pm = (cx + 0.15 * math.cos(a1 - curv * 0.5), 0.06 + 0.15 * math.sin(a1 - curv * 0.5))
+            pe = (cx + 0.30 * math.cos(a1), 0.06 + 0.30 * math.sin(a1))
+            out.append(smooth([(cx, 0.06), pm, pe], f"{col}, line width=1.0pt"))
+            out.append(dot(pe[0], pe[1], col, r=0.034))
+        out.append(f"\\fill[black!78] ({f(cx)},0.06) circle (0.025);")
+        out.append(f"\\node[annot, font=\\tiny, anchor=north] at ({f(cx)},-0.25) {{{lbl}}};")
+    out.append("\\draw[colssl!85!black, line width=0.72pt, -{Latex[length=1.1mm, width=1.0mm]}] "
+               "(-0.14,0.32) to[bend left=28] node[annot, font=\\tiny, above=0.3pt, text=colssl!85!black] {$\\Delta\\Phi$} (0.14,0.32);")
     return out
 
 
 def icon_token_views() -> list[str]:
-    """Two positive views of discrete VQ-VAE token sequences with 10-20% random token drop."""
+    """ssl_tokens view generation: continuous track drop + jitter -> rerun frozen VQ-VAE -> 2 token sequences."""
     out = []
-    row_cols_top = ["tA", "tB", None, "colvq", "tC", "tA!75"]
-    row_cols_bot = ["tA", None, "tB!85", "colvq", None, "tB!75"]
-    w, h, x0 = 0.185, 0.20, -0.42
-    for y, cols, lbl in [(0.10, row_cols_top, "$v_1$"), (-0.27, row_cols_bot, "$v_2$")]:
+    # Left: jittered/dropped tracks -> tiny VQ arrow -> Right: 2 per-view token strips
+    out.append(smooth([(-0.82, 0.05), (-0.56, 0.28)], "tA, line width=0.95pt"))
+    out.append(smooth([(-0.82, 0.05), (-0.54, -0.02)], "tB, line width=0.95pt"))
+    out.append(poly([(-0.82, 0.05), (-0.55, -0.24)], "black!30, line width=0.6pt, densely dotted"))
+    out.append("\\fill[black!80] (-0.82,0.05) circle (0.032);")
+    out.append("\\draw[colvq!90!black, line width=0.75pt, -{Latex[length=1.1mm, width=1.0mm]}] (-0.48,0.04) -- node[annot, font=\\tiny, above=0.5pt, text=colvq!90!black] {VQ} (-0.18,0.04);")
+    row_cols_top = ["tA", "tB", None, "colvq", "tC"]
+    row_cols_bot = ["tA", None, "tB!80", "tA!85", "tC"]
+    w, h, x0 = 0.165, 0.19, -0.12
+    for y, cols in [(0.11, row_cols_top), (-0.24, row_cols_bot)]:
         for i, c in enumerate(cols):
-            x = x0 + i * (w + 0.024)
+            x = x0 + i * (w + 0.022)
             if c is None:
-                out.append(f"\\draw[black!38, line width=0.5pt, dash pattern=on 1.3pt off 1.0pt, rounded corners=1pt] "
+                out.append(f"\\draw[black!38, line width=0.5pt, dash pattern=on 1.2pt off 0.9pt, rounded corners=1pt] "
                            f"({f(x)},{f(y)}) rectangle ++({f(w)},{f(h)});")
             else:
                 out.append(f"\\fill[{c}, rounded corners=1pt] ({f(x)},{f(y)}) rectangle ++({f(w)},{f(h)});")
                 out.append(f"\\draw[black!45, line width=0.35pt, rounded corners=1pt] ({f(x)},{f(y)}) rectangle ++({f(w)},{f(h)});")
-        out.append(f"\\node[annot, anchor=east] at ({f(x0 - 0.04)},{f(y + h/2)}) {{{lbl}}};")
-    out.append("\\node[annot, anchor=south] at (0.12,0.33) {$k_{ij}^* \\in \\{1..8192\\}$};")
+    out.append("\\node[annot, font=\\tiny, anchor=south] at (0.34,0.33) {$k^{(1)}, k^{(2)}$};")
     return out
 
 
 def icon_summary_input() -> list[str]:
-    """Input to Event-Summary Autoencoders: unordered track set or 28-D moment profile."""
+    """Input to Event-Summary Autoencoders: unordered track set (T=128) or 28-D moment profile (T=256)."""
     out = []
     t1 = [(-0.76, -0.20), (-0.50, 0.06), (-0.20, 0.26)]
     t2 = [(-0.76, -0.20), (-0.46, -0.16), (-0.18, -0.05)]
@@ -325,6 +331,30 @@ def icon_set_transformer() -> list[str]:
     return out
 
 
+def icon_encoder_transf_mlp() -> list[str]:
+    """Split sketch: Set Transformer [CLS] attention (left) OR feed-forward MLP encoder (right)."""
+    out = ["\\draw[black!28, line width=0.45pt] (0.0,-0.42) -- (0.0,0.42);"]
+    # Left: [CLS] attending to 3 track dots
+    cx, cy = -0.44, 0.26
+    for tx, ty, c in [(-0.72, -0.24, "tA"), (-0.44, -0.30, "tB"), (-0.18, -0.22, "colbsm")]:
+        out.append(poly([(tx, ty), (cx, cy)], "black!42, line width=0.5pt"))
+        out.append(dot(tx, ty, c, r=0.044))
+    out.append(f"\\node[star, star points=5, star point ratio=2.2, fill=colneutral, inner sep=0pt, minimum size=2.4mm] at ({f(cx)},{f(cy)}) {{}};")
+    out.append("\\node[annot, font=\\tiny, anchor=south] at (-0.44,0.34) {Transf.};")
+    # Right: 3->2 dense MLP layers
+    l1 = [-0.26, 0.0, 0.26]
+    l2 = [-0.14, 0.14]
+    for y1 in l1:
+        for y2 in l2:
+            out.append(poly([(0.24, y1), (0.68, y2)], "colae!45, line width=0.45pt"))
+    for y1 in l1:
+        out.append(dot(0.24, y1, "colae!75", r=0.042))
+    for y2 in l2:
+        out.append(dot(0.68, y2, "colae", r=0.046))
+    out.append("\\node[annot, font=\\tiny, anchor=south] at (0.48,0.34) {MLP};")
+    return out
+
+
 def icon_embedding_vec(accent: str = "colssl") -> list[str]:
     """Compact D-dimensional event embedding vector z in R^D (the kept downstream representation)."""
     vals = [0.85, 0.30, 0.65, 0.15, 0.92, 0.48, 0.74, 0.22]
@@ -337,13 +367,13 @@ def icon_embedding_vec(accent: str = "colssl") -> list[str]:
         out.append(f"\\draw[black!30, line width=0.3pt] ({f(x)},{f(y0)}) rectangle ++({f(w)},{f(h)});")
     out.append(f"\\draw[black!65, line width=0.55pt] ({f(x0)},{f(y0)}) rectangle ++({f(len(vals)*w)},{f(h)});")
     out.append(f"\\node[annot, anchor=south] at (0,{f(y0 + h + 0.04)}) {{$\\mathbf{{z}} \\in \\mathbb{{R}}^D$}};")
-    out.append(f"\\node[annot, anchor=north] at (0,{f(y0 - 0.04)}) {{$D \\in \\{{2..64\\}}$}};")
+    out.append(f"\\node[annot, anchor=north] at (0,{f(y0 - 0.04)}) {{$D \\in \\{{2,\\dots,64\\}}$}};")
     return out
 
 
 def icon_hypersphere_infonce() -> list[str]:
     """2-layer MLP g(z) -> S^63 + InfoNCE / SupCon: positive views pulled together, batch negatives repelled."""
-    r = 0.45
+    r = 0.44
     cy = -0.02
     out = [
         f"\\shade[ball color=black!6, opacity=0.35] (0,{f(cy)}) circle ({f(r)});",
@@ -399,14 +429,14 @@ def icon_summary_mse() -> list[str]:
 # ==============================================================================
 
 def icon_nplm_samples() -> list[str]:
-    """Reference R (500k SM) vs fixed-size experimental Data D (100k: SM + BSM)."""
+    """Fixed Reference R (500k SM) vs resampled fixed-size Data D (100k: SM + BSM)."""
     rng = random.Random(21)
     out = [
         "\\draw[black!24, line width=0.45pt] (0,-0.46) -- (0,0.46);",
-        "\\node[annot, font=\\scriptsize\\bfseries, text=colsup!85!black] at (-0.46,0.39) {$\\mathcal{R}$};",
-        "\\node[annot, font=\\scriptsize\\bfseries, text=black!85] at (0.46,0.39) {$\\mathcal{D}$};",
-        "\\node[annot, font=\\tiny, text=colsup!85!black] at (-0.46,-0.41) {$500\\text{k SM}$};",
-        "\\node[annot, font=\\tiny, text=black!75] at (0.46,-0.41) {$100\\text{k}$};",
+        "\\node[annot, font=\\scriptsize\\bfseries, text=colsup!85!black] at (-0.48,0.39) {$\\mathcal{R}$};",
+        "\\node[annot, font=\\scriptsize\\bfseries, text=black!85] at (0.48,0.39) {$\\mathcal{D}$};",
+        "\\node[annot, font=\\tiny, text=colsup!85!black] at (-0.48,-0.41) {$500\\text{k SM}$};",
+        "\\node[annot, font=\\tiny, text=black!75] at (0.48,-0.41) {$100\\text{k}$};",
     ]
     for _ in range(25):
         x = -0.46 + rng.gauss(0, 0.14)
@@ -424,7 +454,7 @@ def icon_nplm_samples() -> list[str]:
 
 
 def icon_nystrom_kernels() -> list[str]:
-    """M=316 Nystrom centres c_m drawn from R with Gaussian RBF bandwidth circles sigma."""
+    """Standardise on R + M=316 fixed Nystrom centres c_m drawn from R with bandwidth sigma_{q=0.90}."""
     rng = random.Random(9)
     out = []
     for _ in range(26):
@@ -459,7 +489,7 @@ def icon_klr_ratio() -> list[str]:
     excess_poly = " -- ".join(f"({f(x)},{f(y)})" for x, y in pts if x >= 0.02)
     out.append(f"\\fill[colbsm!24] (0.02,-0.12) -- {excess_poly} -- (0.78,-0.12) -- cycle;")
     out.append(smooth(pts, "colbsm!90!black, line width=1.2pt"))
-    out.append("\\node[annot, text=colbsm!85!black, anchor=south] at (0.28,0.32) {$f_{\\mathbf{w}}(\\mathbf{z})$};")
+    out.append("\\node[annot, text=colbsm!85!black, anchor=south] at (0.28,0.32) {$f_{\\hat{\\mathbf{w}}}(\\mathbf{z})$};")
     return out
 
 
@@ -500,7 +530,7 @@ def icon_cal_nulls() -> list[str]:
 
 
 def icon_val_nulls() -> list[str]:
-    """5,000 independent out-of-sample validation nulls checking false-positive rate control."""
+    """5,000 independent out-of-sample validation nulls checking conditional false-positive rate."""
     xs = [-0.74 + 0.092 * i for i in range(16)]
     y0 = -0.34
     out = []
@@ -526,7 +556,7 @@ def icon_val_nulls() -> list[str]:
 
 
 def icon_sig_power_snr() -> list[str]:
-    """200 signal toys: H0 vs shifted H1 distribution showing calibrated Power & SNR shift."""
+    """200 signal toys: H0 vs shifted H1 distribution showing calibrated Power & SNR shift in null SDs."""
     y0 = -0.34
     xs = [-0.78 + 0.076 * i for i in range(22)]
     pts0, pts1 = [], []
@@ -545,7 +575,7 @@ def icon_sig_power_snr() -> list[str]:
         smooth(pts1, "colssl!90!black, line width=1.05pt"),
         f"\\draw[colvq!95!black, line width=0.9pt, dash pattern=on 2pt off 1.3pt] ({f(t_cut)},{f(y0)}) -- ({f(t_cut)},0.40);",
         f"\\draw[black!50, line width=0.45pt] (-0.80,{f(y0)}) -- (0.84,{f(y0)});",
-        "\\draw[black!78, line width=0.7pt, <->] (-0.34,0.28) -- node[annot, above=0.5pt, text=black!85] {SNR} (0.30,0.28);",
+        "\\draw[black!78, line width=0.7pt, <->] (-0.34,0.28) -- node[annot, above=0.5pt, text=black!85] {$\\text{SNR}\\,(\\sigma_0)$} (0.30,0.28);",
     ]
     return out
 
@@ -564,6 +594,7 @@ ICONS = {
     "IconTokenViews": icon_token_views(),
     "IconSummaryInput": icon_summary_input(),
     "IconSetTransformer": icon_set_transformer(),
+    "IconEncoderTransfMLP": icon_encoder_transf_mlp(),
     "IconEmbedSSL": icon_embedding_vec("colssl"),
     "IconEmbedTok": icon_embedding_vec("colvq"),
     "IconEmbedAE": icon_embedding_vec("colae"),

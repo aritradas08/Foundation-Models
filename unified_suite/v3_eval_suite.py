@@ -385,10 +385,13 @@ def run_paired_probes_v3(device: torch.device, logical_gpu: int = 0, models_filt
         df_all = pd.read_csv(sum_csv).set_index("model")
         level_specs = [
             ("Level 1: Direct Raw Continuous Tracks", "supervised_e2e_d64", "Direct SetTransformer (feat7, T=128)"),
+            ("Level 1: Direct Raw Continuous Tracks", "supervised_e2e_capped_d64", "Direct SetTransformer (feat7, p<=7 TeV, T=128)"),
             ("Level 1: Direct Raw Continuous Tracks", "supervised_vq6_e2e_d64", "Direct SetTransformer (vq6, T=128)"),
             ("Level 2: Direct VQ-VAE Track Latents/Tokens", "supervised_ze_e2e_d64", "Direct SetTransformer on pre-VQ z_e (8-D/trk)"),
+            ("Level 2: Direct VQ-VAE Track Latents/Tokens", "supervised_zq_e2e_d64", "Direct SetTransformer on post-VQ z_q (8-D/trk)"),
             ("Level 2: Direct VQ-VAE Track Latents/Tokens", "supervised_tokens_e2e_d64", "Direct TokenTransformer on VQ IDs (K=8192)"),
             ("Level 3: Frozen Event Embeddings (Supervised)", "supcon_d64", "SupCon frozen event embedding (D=64)"),
+            ("Level 3: Frozen Event Embeddings (Supervised)", "supcon_capped_d64", "SupCon frozen event embedding (p<=7 TeV, D=64)"),
             ("Level 3: Frozen Event Embeddings (SSL)", "ssl_tokens_d64", "Token SSL frozen event embedding (D=64)"),
             ("Level 3: Frozen Event Embeddings (SSL)", "ssl_kinematic_d64", "Kinematic SSL frozen event embedding (D=64)"),
             ("Level 3: Frozen Event Embeddings (AE)", "ae_transformer_d64", "Transformer Summary AE (D=64)"),
