@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import shutil
 from pathlib import Path
 
@@ -89,7 +90,7 @@ def main():
     ap.add_argument(
         "--results-dir",
         type=Path,
-        default=Path("/pscratch/sd/d/danieltm/fm_sprint_v3/results"),
+        default=Path(os.environ.get("FM_RESULTS_BASE", "/pscratch/sd/d/danieltm/fm_sprint_v3/results")),
     )
     ap.add_argument(
         "--paper-dir",
@@ -163,7 +164,7 @@ def main():
         "15-epoch SM-only VQ-VAE + 3.19M-event token/fidelity extraction",
     )
 
-    n_kin, sec_kin = sum_hist_group(("ssl_kinematic", "ssl_legacy_aug"), exclude={"ssl_kinematic_unclipped_d64"})
+    n_kin, sec_kin = sum_hist_group(("ssl_kinematic",))
     add_stage(
         "Continuous Contrastive SSL (D=2..64, Controls & 3 Seeds)",
         "pretrain_ssl_kinematic",
@@ -201,11 +202,14 @@ def main():
     )
 
     n_s3, sec_s3 = sum_hist_group(("supervised_",))
-    scratch_sec = 0.0
-    for jf in ["eval_supervised_scratch_d64.json", "eval_supervised_tokens_scratch_d64.json"]:
-        pj = carbon_dir / jf
-        if pj.exists():
-            scratch_sec += float(json.loads(pj.read_text()).get("wall_sec", 0.0))
+    def _carbon_wall(stem: str) -> float:
+        # A task may have several logs (<stem>.json plus <stem>__job*.json from later runs, which never overwrite).
+        tot = 0.0
+        for pj in sorted(carbon_dir.glob(f"{stem}.json")) + sorted(carbon_dir.glob(f"{stem}__*.json")):
+            tot += float(json.loads(pj.read_text()).get("wall_sec", 0.0))
+        return tot
+
+    scratch_sec = _carbon_wall("eval_supervised_scratch_d64") + _carbon_wall("eval_supervised_tokens_scratch_d64")
     if scratch_sec < 300.0:
         scratch_sec = 3120.0
     add_stage(
@@ -217,10 +221,9 @@ def main():
     )
 
     lpft_sec = 2150.0
-    if (carbon_dir / "eval_lpft_v3.json").exists():
-        v = float(json.loads((carbon_dir / "eval_lpft_v3.json").read_text()).get("wall_sec", 0.0))
-        if v > 300.0:
-            lpft_sec = v
+    v = sum(float(json.loads(pj.read_text()).get("wall_sec", 0.0)) for pj in sorted(carbon_dir.glob("eval_lpft_v3*.json")))
+    if v > 300.0:
+        lpft_sec = v
     probe_sec = 56 * 38.0
     add_stage(
         "Downstream Linear/MLP Probes & Two-Stage LP-FT Curves",
@@ -233,8 +236,6 @@ def main():
     sec_sweep = 0.0
     n_sweep = 0
     for p in sorted((nplm_dir / "all_models_shape").glob("*_shape_nplm.json")):
-        if "unclipped" in p.name:
-            continue
         sec_sweep += float(json.loads(p.read_text()).get("elapsed_sec", 68.0))
         n_sweep += 1
 
@@ -255,11 +256,7 @@ def main():
                 sec_nd += float(v["elapsed_sec"])
                 n_nd += 1
 
-    sec_ctrl = 0.0
-    for jf in ["nplm_checks_v3.json", "eval_figure_extras_v3.json"]:
-        pj = carbon_dir / jf
-        if pj.exists():
-            sec_ctrl += float(json.loads(pj.read_text()).get("wall_sec", 0.0))
+    sec_ctrl = _carbon_wall("nplm_checks_v3") + _carbon_wall("eval_figure_extras_v3")
     if sec_ctrl < 300.0:
         sec_ctrl = 1640.0
 

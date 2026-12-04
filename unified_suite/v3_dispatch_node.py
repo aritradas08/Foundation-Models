@@ -15,7 +15,7 @@ from pathlib import Path
 
 SUITE = Path(__file__).resolve().parent
 PY = "/global/common/software/nersc9/pytorch/2.13.0/bin/python"
-RES = Path("/global/cfs/cdirs/m4958/usr/danieltm/Side_Work/FoundationModels/results")
+RES = Path(os.environ.get("FM_RESULTS_BASE", "/global/cfs/cdirs/m4958/usr/danieltm/Side_Work/FoundationModels/results"))
 EMB = RES / "embeddings_v3"
 LOGS = RES / "logs_v3"
 PROBES_DIR = RES / "probes_v3"
@@ -36,7 +36,6 @@ TRAIN_QUEUE = [
     ("ssl_kinematic_d2", "train_ssl_kin_bc_d2", ["--task", "train_ssl_kinematic", "--dim", "2"]),
     ("ssl_kinematic_d2_proj2", "train_ssl_kin_bc_d2_proj2", ["--task", "train_ssl_kinematic", "--dim", "2", "--proj-out", "2"]),
     ("ssl_kinematic_drop_d64", "train_ssl_kin_bc_drop_d64", ["--task", "train_ssl_kinematic", "--dim", "64", "--drop-prob", "0.10"]),
-    ("ssl_legacy_aug_d64", "train_ssl_legacy_bc_d64", ["--task", "train_ssl_kinematic", "--dim", "64", "--legacy-aug"]),
     ("ssl_kinematic_d64_s1", "train_ssl_kin_bc_d64_s1", ["--task", "train_ssl_kinematic", "--dim", "64", "--seed-idx", "1"]),
     ("ssl_kinematic_d64_s2", "train_ssl_kin_bc_d64_s2", ["--task", "train_ssl_kinematic", "--dim", "64", "--seed-idx", "2"]),
 ]
