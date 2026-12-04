@@ -105,7 +105,7 @@ def compute_model_embedding_on_ext(model_name: str, ext_data: dict, feat7_ext: n
         cdir = Path(f"/global/cfs/cdirs/m4958/usr/aritra08/cont_learn/supervised/results/d{d}/checkpoints")
         with open(cdir / "scaler.pkl", "rb") as f:
             scaler = pickle.load(f)
-        enc = SetTransformerEncoder(latent_dim=d, norm_first=True, activation="gelu", use_out_norm=True).to(device)
+        enc = SetTransformerEncoder(in_dim=7, latent_dim=d, norm_first=True, activation="gelu", use_out_norm=True).to(device)
         enc.load_state_dict(torch.load(cdir / "encoder_supervised_simclr.pt", map_location=device))
         return extract_set_transformer_embeddings(enc, feat7_ext, mask_ext, scaler, device), None
 
@@ -119,7 +119,7 @@ def compute_model_embedding_on_ext(model_name: str, ext_data: dict, feat7_ext: n
         cdir = ssl_paths[d]
         with open(cdir / "scaler.pkl", "rb") as f:
             scaler = pickle.load(f)
-        enc = SetTransformerEncoder(latent_dim=d, norm_first=True, activation="gelu", use_out_norm=True).to(device)
+        enc = SetTransformerEncoder(in_dim=7, latent_dim=d, norm_first=True, activation="gelu", use_out_norm=True).to(device)
         enc.load_state_dict(torch.load(cdir / "encoder_ssl_simclr.pt", map_location=device))
         return extract_set_transformer_embeddings(enc, feat7_ext, mask_ext, scaler, device), None
 
@@ -146,7 +146,7 @@ def compute_model_embedding_on_ext(model_name: str, ext_data: dict, feat7_ext: n
         cdir = Path(f"/global/cfs/cdirs/m4958/usr/aritra08/autoencoders/transformer/results/{tr_runs[d]}/checkpoints")
         with open(cdir / "scaler.pkl", "rb") as f:
             scaler = pickle.load(f)
-        enc = SetTransformerEncoder(latent_dim=d, norm_first=False, activation="relu", use_out_norm=False).to(device)
+        enc = SetTransformerEncoder(in_dim=7, latent_dim=d, norm_first=False, activation="relu", use_out_norm=False).to(device)
         enc.load_state_dict(torch.load(cdir / "encoder_ae_transformer.pt", map_location=device))
         return extract_set_transformer_embeddings(enc, feat7_ext, mask_ext, scaler, device), None
 
@@ -156,7 +156,7 @@ def compute_model_embedding_on_ext(model_name: str, ext_data: dict, feat7_ext: n
         with open(ref_scaler_path, "rb") as f:
             ref_scaler = pickle.load(f)
         set_seed(1000 + d)
-        enc = SetTransformerEncoder(latent_dim=d, norm_first=True, activation="gelu", use_out_norm=True).to(device)
+        enc = SetTransformerEncoder(in_dim=7, latent_dim=d, norm_first=True, activation="gelu", use_out_norm=True).to(device)
         return extract_set_transformer_embeddings(enc, feat7_ext, mask_ext, ref_scaler, device), None
 
     if model_name in ("vqvae_encoder_d128", "vqvae_code_d8"):
@@ -229,7 +229,7 @@ def compute_model_embedding_on_ext(model_name: str, ext_data: dict, feat7_ext: n
     d = int(model_name.split("_d")[-1])
     with open(cdir / "scaler.pkl", "rb") as f:
         scaler = pickle.load(f)
-    enc = SetTransformerEncoder(latent_dim=d, norm_first=True, activation="gelu", use_out_norm=True).to(device)
+    enc = SetTransformerEncoder(in_dim=7, latent_dim=d, norm_first=True, activation="gelu", use_out_norm=True).to(device)
     enc.load_state_dict(torch.load(cdir / "encoder.pt", map_location=device))
     z = extract_set_transformer_embeddings(enc, feat7_ext, mask_ext, scaler, device)
     logits = None

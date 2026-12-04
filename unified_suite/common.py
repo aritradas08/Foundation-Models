@@ -16,8 +16,17 @@ import torch.nn.functional as F
 from sklearn.preprocessing import StandardScaler
 
 RAW_COLS = ["d0", "z0", "theta", "p", "eta", "phi", "pt"]
-TRACK_FEAT_NAMES = ["d0", "z0", "p", "pt", "tx", "ty", "tz"]
-N_TRACK_FEATS = 7
+# Legacy (v1-v3) continuous input: [symlog d0, symlog z0, p, pT, tx, ty, tz]. Kept only for the old scripts.
+FEAT7_NAMES = ["d0", "z0", "p", "pt", "tx", "ty", "tz"]
+N_FEAT7 = 7
+# v4 continuous input for every continuous model: the six VQ-VAE tokeniser features, computed after the
+# p <= 7 TeV beam-energy cap. dphi is measured from the rank-0 (leading-pT) track.
+VQ6_FEAT_NAMES = ["symlog_d0", "symlog_z0", "log_pt", "eta", "cos_dphi", "sin_dphi"]
+INPUT_FEATURE_SET = "vq6cap"
+TRACK_FEAT_NAMES = VQ6_FEAT_NAMES
+N_TRACK_FEATS = len(VQ6_FEAT_NAMES)  # 6
+P_CAP_GEV = 7_000.0
+ETA_ACCEPTANCE = 2.5
 MAX_TRACKS_DEFAULT = 256
 MAX_TRACKS_VQVAE = 128
 
@@ -183,6 +192,46 @@ def raw6_to_vqvae6_np(raw6: np.ndarray, mask: np.ndarray, max_tracks_vq: int = M
     return vq6, mask_vq
 
 
+def cap_raw6_beam_energy_np(raw6: np.ndarray, p_cap: float = P_CAP_GEV) -> np.ndarray:
+    """
+    Caps unphysical Kalman q/p -> 0 curvature-underflow tracks (150 / 88.3M SM tracks = 1.7 ppm
+    reaching up to 6.0 PeV in training_pu0.parquet) at the LHC proton beam kinematic bound
+    p <= sqrt(s)/2 = 7,000 GeV, preserving exact p_T = p * |sin(theta)| on capped tracks.
+    Returns a copy; the input is not modified.
+    """
+    out = raw6.copy()
+    over = out[:, :, 2] > p_cap
+    if np.any(over):
+        out[:, :, 2][over] = p_cap
+        out[:, :, 3][over] = p_cap * np.abs(np.sin(out[:, :, 5][over]))
+    return out
+
+
+def raw6_to_input_np(
+    raw6: np.ndarray,
+    mask: np.ndarray,
+    max_tracks: int,
+    p_cap: float = P_CAP_GEV,
+    chunk_size: int = 65_536,
+) -> tuple[np.ndarray, np.ndarray]:
+    """
+    v4 continuous input for every continuous model: apply the 7 TeV momentum cap, then compute the
+    six tokeniser features [symlog d0, symlog z0, ln pT, eta, cos dphi, sin dphi] (dphi relative to the
+    rank-0 track), truncated to max_tracks. max_tracks is required on purpose: raw6_to_vqvae6_np
+    truncates to 128 by default, while the event summaries use 256.
+    Chunked so the capped copy never exists for the whole array at once.
+    Returns (x, mask_t) with x of shape (N, min(T, max_tracks), 6).
+    """
+    N, T, _ = raw6.shape
+    T_out = min(T, int(max_tracks))
+    x = np.zeros((N, T_out, N_TRACK_FEATS), dtype=np.float32)
+    for st in range(0, N, chunk_size):
+        en = min(st + chunk_size, N)
+        r_c = cap_raw6_beam_energy_np(raw6[st:en, :T_out, :], p_cap=p_cap)
+        x[st:en], _ = raw6_to_vqvae6_np(r_c, mask[st:en, :T_out], max_tracks_vq=T_out)
+    return x, np.ascontiguousarray(mask[:, :T_out])
+
+
 def fit_track_scaler(feat7: np.ndarray, mask: np.ndarray) -> StandardScaler:
     scaler = StandardScaler()
     scaler.fit(feat7[mask])
@@ -231,6 +280,16 @@ def compute_summaries28_np(
         out[start:end] = np.concatenate([mean, std, max_v, min_v], axis=1)
 
     return out
+
+
+def compute_event_summaries_np(
+    x: np.ndarray,
+    mask: np.ndarray,
+    scaler: StandardScaler | None = None,
+    chunk_size: int = 32768,
+) -> np.ndarray:
+    """Per-event [mean, std, max, min] over valid tracks of an (N, T, F) array -> (N, 4F). F=6 gives 24-D."""
+    return compute_summaries28_np(x, mask, scaler=scaler, chunk_size=chunk_size)
 
 
 def augment_batch_kinematic_torch(
@@ -285,7 +344,7 @@ def augment_batch_kinematic_torch(
     tz_aug = torch.cos(theta_aug)
 
     feat7_aug = torch.stack([d0_aug, z0_aug, p_aug, pt_aug, tx_aug, ty_aug, tz_aug], dim=-1)
-    feat7_scaled = (feat7_aug - scaler_mean.view(1, 1, 7)) / scaler_scale.view(1, 1, 7)
+    feat7_scaled = (feat7_aug - scaler_mean.view(1, 1, N_FEAT7)) / scaler_scale.view(1, 1, N_FEAT7)
 
     # 5. Optional track drop (never drop index 0 so every event has >= 1 valid track)
     if drop_prob > 0.0:
@@ -299,6 +358,97 @@ def augment_batch_kinematic_torch(
     return feat7_scaled, mask_aug
 
 
+SSL_AUG_MODES = ("jitter", "boost")
+
+
+def augment_batch_vq6_torch(
+    raw6: torch.Tensor,
+    mask: torch.Tensor,
+    scaler_mean: torch.Tensor,
+    scaler_scale: torch.Tensor,
+    mode: str = "jitter",
+    d0_noise_rel: float = 0.10,
+    z0_noise_rel: float = 0.10,
+    p_noise_rel: float = 0.05,
+    angle_noise_rad: float = 0.02,
+    drop_prob: float = 0.0,
+    boost_eta_max: float = 0.5,
+    eta_acceptance: float = ETA_ACCEPTANCE,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """
+    One augmented view in the v4 input space (vq6cap). raw6 must already carry the 7 TeV cap and be
+    sorted by descending pT: [symlog d0, symlog z0, p, pT, phi, theta], shape (B, T, 6).
+
+    mode = "jitter":
+      1. per-track resolution jitter: phi, theta += N(0, angle_noise_rad); symlog d0, z0 += N(0, rel * scaler SD);
+         p -> p * exp(N(0, p_noise_rel)), pT' = p' |sin theta'|. No global azimuthal rotation
+         (vq6 only sees dphi, so a common rotation would be an exact no-op).
+      2. vq6 recomputed from the jittered values. The dphi reference is the stored rank-0 track
+         (index 0 before augmentation, itself jittered); there is no re-sort after the p jitter.
+    mode = "boost": the same jitter, then a longitudinal boost along the beam axis, implemented as one
+      common shift eta -> eta + delta per view (per event), delta ~ U(-boost_eta_max, +boost_eta_max).
+      Tracks with |eta + delta| > eta_acceptance are removed from that view. pT, dphi, d0, z0 are unchanged.
+      The leading (index 0) track is never removed: delta is drawn uniformly from the sub-interval of
+      [-boost_eta_max, boost_eta_max] that keeps the leading track inside |eta| <= eta_acceptance. This is
+      the same distribution as redrawing delta until the leading track stays inside (rejection sampling),
+      without a loop and without the point masses that clipping delta would create. If no such delta exists
+      (leading |eta| > eta_acceptance + boost_eta_max), delta = 0 and the leading track is kept anyway.
+    Optional drop_prob: random removal of non-leading tracks (index 0 always kept), as before.
+    Returns (x_scaled (B, T, 6), mask_aug (B, T)).
+    """
+    if mode not in SSL_AUG_MODES:
+        raise ValueError(f"augment_batch_vq6_torch: mode must be one of {SSL_AUG_MODES}, got {mode!r}")
+    B, T, _ = raw6.shape
+    device = raw6.device
+    dt = raw6.dtype
+
+    d0 = raw6[:, :, 0]
+    z0 = raw6[:, :, 1]
+    p = raw6[:, :, 2]
+    phi = raw6[:, :, 4]
+    theta = raw6[:, :, 5]
+
+    # 1. Resolution jitter (no global rotation)
+    phi_aug = phi + torch.randn_like(phi) * angle_noise_rad
+    theta_aug = torch.clamp(theta + torch.randn_like(theta) * angle_noise_rad, 1e-3, torch.pi - 1e-3)
+    d0_aug = d0 + torch.randn_like(d0) * (d0_noise_rel * scaler_scale[0])
+    z0_aug = z0 + torch.randn_like(z0) * (z0_noise_rel * scaler_scale[1])
+    p_aug = p * torch.exp(torch.randn_like(p) * p_noise_rel)
+    pt_aug = p_aug * torch.abs(torch.sin(theta_aug))
+
+    # 2. vq6 from the jittered values (same clipping as raw6_to_vqvae6_np)
+    log_pt = torch.log(torch.clamp(pt_aug, min=1e-3))
+    half_t = torch.clamp(theta_aug * 0.5, 1e-6, torch.pi / 2 - 1e-6)
+    eta = -torch.log(torch.tan(half_t))
+    dphi = torch.remainder(phi_aug - phi_aug[:, 0:1] + torch.pi, 2.0 * torch.pi) - torch.pi
+
+    mask_aug = mask.clone()
+    if mode == "boost":
+        h = float(boost_eta_max)
+        A = float(eta_acceptance)
+        eta0 = eta[:, 0:1]
+        lo = torch.clamp(-A - eta0, min=-h)
+        hi = torch.clamp(A - eta0, max=h)
+        ok = hi >= lo
+        u = torch.rand((B, 1), device=device, dtype=dt)
+        delta = torch.where(ok, lo + u * (hi - lo), torch.zeros_like(lo))
+        eta = eta + delta
+        inside = eta.abs() <= A
+        inside[:, 0] = True
+        mask_aug = mask_aug & inside
+
+    if drop_prob > 0.0:
+        keep_rand = torch.rand((B, T), device=device) >= drop_prob
+        keep_rand[:, 0] = True
+        mask_aug = mask_aug & keep_rand
+
+    x = torch.stack([d0_aug, z0_aug, log_pt, eta, torch.cos(dphi), torch.sin(dphi)], dim=-1)
+    F_in = x.shape[-1]
+    x = (x - scaler_mean.view(1, 1, F_in)) / scaler_scale.view(1, 1, F_in)
+    x = x.masked_fill(~mask_aug.unsqueeze(-1), 0.0)
+    return x, mask_aug
+
+
 class SetTransformerEncoder(nn.Module):
     """
     Standardized 8-layer, 8-head Pre-LN GELU Set Transformer Encoder with [CLS] pooling
@@ -306,7 +456,7 @@ class SetTransformerEncoder(nn.Module):
     """
     def __init__(
         self,
-        in_dim: int = N_TRACK_FEATS,
+        in_dim: int | None = None,
         model_dim: int = 64,
         n_heads: int = 8,
         n_layers: int = 8,
@@ -318,6 +468,9 @@ class SetTransformerEncoder(nn.Module):
         use_out_norm: bool = True,
     ):
         super().__init__()
+        if in_dim is None:
+            # No default on purpose: a silent default once built 7-input models for 6-feature data.
+            raise ValueError("SetTransformerEncoder: pass in_dim explicitly (6 for vq6cap inputs, 7 for legacy feat7).")
         self.input_proj = nn.Linear(in_dim, model_dim)
         self.cls_token = nn.Parameter(torch.randn(1, 1, model_dim) * 0.02)
 

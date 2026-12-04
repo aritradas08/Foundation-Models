@@ -438,7 +438,7 @@ def run_supervised_from_scratch_curves(device: torch.device):
             m_va_g = torch.from_numpy(mask_sm[idx_va]).to(device)
             y_va_g = torch.from_numpy(sm_labels[idx_va]).to(device)
 
-            enc = SetTransformerEncoder(latent_dim=64, norm_first=True, activation="gelu", use_out_norm=True).to(device)
+            enc = SetTransformerEncoder(in_dim=7, latent_dim=64, norm_first=True, activation="gelu", use_out_norm=True).to(device)
             head = nn.Linear(64, 3).to(device)
             params = list(enc.parameters()) + list(head.parameters())
             opt = torch.optim.AdamW(params, lr=1e-3, weight_decay=1e-4)

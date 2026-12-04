@@ -8,12 +8,12 @@ v3_eval_suite.py: Unified Wave 3 evaluation suite on evaluation_pu0.parquet (N =
        - Builds the clean 3-Level Direct vs. Tokenized vs. Embedding Classification Table (three_level_table_v3.csv).
        - Runs low-label frozen probe curves across N_labeled in {100, 1000, 10000, 100000} x 5 seeds.
   2. scratch_only / tokens_scratch_only / lpft:
-       - Trains supervised_scratch_d64 (continuous feat7) and supervised_tokens_scratch_d64 (discrete VQ tokens)
+       - Trains supervised_scratch_d64 (continuous capped vq6) and supervised_tokens_scratch_d64 (discrete VQ tokens)
          strictly from random init on N_labeled in {100, 1k, 10k, 100k} x 5 seeds, plus two-stage LP-FT
          on pretrained ssl_kinematic_d64 and ssl_tokens_d64 on the exact same splits.
   3. nplm_sweep:
        - Exact float64 Newton-Raphson Kernel NPLM (N_R = 500,000, fixed N_D = 100,000 shape-only:
-         (100,000 - N_S) SM + N_S BSM, M = 316, q = 0.90, 250 paired null toys + 100 paired signal toys
+         (100,000 - N_S) SM + N_S BSM, M = ceil(sqrt(N_R)) = 708 (override --m-centers), q = 0.90, 250 paired null toys + 100 paired signal toys
          at f in {0.25%, 0.50%, 1.0%, 2.5%, 5.0%}) across ALL v3 models in results/embeddings_v3/.
   4. nplm_highstats:
        - Conditional 10,000-null calibration (5,000 cal + 5,000 independent val + 200 signal toys)
@@ -33,6 +33,7 @@ from __future__ import annotations
 import argparse
 import glob
 import json
+import math
 import os
 import pickle
 import sys
@@ -67,19 +68,66 @@ from v3_common import (
     EMBED_V3_DIR,
     EVAL_PARQUET,
     HardwareCarbonTracker,
+    INPUT_FEATURE_SET,
+    N_TRACK_FEATS,
     NPLM_V3_DIR,
     PROBE_V3_DIR,
     RESULTS_BASE,
     SIGNAL_NAMES_V3,
     SM_LABELS,
     SetTransformerEncoder,
-    cap_raw6_beam_energy_np,
+    add_results_root_arg,
+    require_explicit_results_root,
     fit_track_scaler,
     gpfs_lock,
     load_events_v3,
-    raw6_to_feat7_np,
+    load_set_encoder_checked,
+    raw6_to_input_np,
     set_seed,
+    task_tag,
 )
+
+FS = INPUT_FEATURE_SET
+N_SUM = 4 * N_TRACK_FEATS
+RAW_SUMMARY_NAME = f"raw_summary_d{N_SUM}"  # raw_summary_d24 for vq6cap
+
+# ---- NPLM Nystrom centres: M = ceil(sqrt(N_R)) unless overridden (--m-centers) ----
+M_CENTERS_OVERRIDE: int | None = None
+
+
+def default_m_centers(n_r: int) -> int:
+    """ceil(sqrt(N_R)) with integer arithmetic: 708 for N_R = 500,000 and 1000 for N_R = 1,000,000."""
+    r = math.isqrt(int(n_r))
+    return r if r * r == int(n_r) else r + 1
+
+
+def resolve_m_centers(n_r: int) -> int:
+    return int(M_CENTERS_OVERRIDE) if M_CENTERS_OVERRIDE is not None else default_m_centers(n_r)
+
+
+def m_centers_meta(n_r: int, m: int) -> dict:
+    return {
+        "m_centers": int(m),
+        "m_centers_rule": "override" if M_CENTERS_OVERRIDE is not None else "ceil(sqrt(N_R))",
+        "n_r": int(n_r),
+    }
+
+
+def _csv_done(path: Path, m: int) -> bool:
+    """True if a skip-if-exists CSV is present and was computed with the same m_centers; raises on a mismatch."""
+    if not path.exists():
+        return False
+    df = pd.read_csv(path)
+    if "m_centers" not in df.columns or (len(df) and not (df["m_centers"] == int(m)).all()):
+        raise RuntimeError(f"{path} exists without m_centers == {m}. Use a new results root or remove the file.")
+    return True
+
+
+def _check_cached_m(path: Path, cached: dict, m: int) -> None:
+    """Refuse to silently reuse an NPLM result computed with a different number of centres."""
+    mc = cached.get("m_centers")
+    if mc is None or int(mc) != int(m):
+        raise RuntimeError(f"{path} was computed with m_centers={mc}, current run wants {m}. Use a new results root or remove the file.")
 
 
 def train_newton_gpu(
@@ -202,7 +250,7 @@ def run_paired_probes_v3(device: torch.device, logical_gpu: int = 0, models_filt
         "supcon_d64", "supervised_e2e_d64", "supervised_tokens_e2e_d64",
         "ssl_kinematic_d64", "ssl_kinematic_drop_d64", "ssl_tokens_d64",
         "ae_transformer_d64", "ae_mlp_d64", "random_init_d64",
-        "raw_summary_d28", "phys_handcrafted_d6",
+        RAW_SUMMARY_NAME, "phys_handcrafted_d6",
     }
 
     cur_csv = PROBE_V3_DIR / "label_efficiency_v3.csv"
@@ -215,7 +263,7 @@ def run_paired_probes_v3(device: torch.device, logical_gpu: int = 0, models_filt
         except Exception:
             cached_curve_models = set()
 
-    with HardwareCarbonTracker("eval_probes_v3", "downstream_probes", logical_gpu=logical_gpu):
+    with HardwareCarbonTracker(f"eval_probes_v3_{task_tag(None, models_filter)}", "downstream_probes", logical_gpu=logical_gpu):
         summary_rows = []
         curve_rows = []
 
@@ -384,14 +432,11 @@ def run_paired_probes_v3(device: torch.device, logical_gpu: int = 0, models_filt
         # Build the clean 3-Level Direct vs. Tokenized vs. Embedding Table
         df_all = pd.read_csv(sum_csv).set_index("model")
         level_specs = [
-            ("Level 1: Direct Raw Continuous Tracks", "supervised_e2e_d64", "Direct SetTransformer (feat7, T=128)"),
-            ("Level 1: Direct Raw Continuous Tracks", "supervised_e2e_capped_d64", "Direct SetTransformer (feat7, p<=7 TeV, T=128)"),
-            ("Level 1: Direct Raw Continuous Tracks", "supervised_vq6_e2e_d64", "Direct SetTransformer (vq6, T=128)"),
+            ("Level 1: Direct Raw Continuous Tracks", "supervised_e2e_d64", "Direct SetTransformer (vq6, p<=7 TeV, T=128)"),
             ("Level 2: Direct VQ-VAE Track Latents/Tokens", "supervised_ze_e2e_d64", "Direct SetTransformer on pre-VQ z_e (8-D/trk)"),
             ("Level 2: Direct VQ-VAE Track Latents/Tokens", "supervised_zq_e2e_d64", "Direct SetTransformer on post-VQ z_q (8-D/trk)"),
             ("Level 2: Direct VQ-VAE Track Latents/Tokens", "supervised_tokens_e2e_d64", "Direct TokenTransformer on VQ IDs (K=8192)"),
             ("Level 3: Frozen Event Embeddings (Supervised)", "supcon_d64", "SupCon frozen event embedding (D=64)"),
-            ("Level 3: Frozen Event Embeddings (Supervised)", "supcon_capped_d64", "SupCon frozen event embedding (p<=7 TeV, D=64)"),
             ("Level 3: Frozen Event Embeddings (SSL)", "ssl_tokens_d64", "Token SSL frozen event embedding (D=64)"),
             ("Level 3: Frozen Event Embeddings (SSL)", "ssl_kinematic_d64", "Kinematic SSL frozen event embedding (D=64)"),
             ("Level 3: Frozen Event Embeddings (AE)", "ae_transformer_d64", "Transformer Summary AE (D=64)"),
@@ -399,7 +444,7 @@ def run_paired_probes_v3(device: torch.device, logical_gpu: int = 0, models_filt
             ("Level 3: Frozen VQ-VAE Mean Poolings", "vqvae_encoder_d128", "Mean-pooled VQ-VAE encoder h_norm (D=128)"),
             ("Level 3: Frozen VQ-VAE Mean Poolings", "vqvae_code_d8", "Mean-pooled pre-VQ code z_e (D=8)"),
             ("Level 3: Frozen VQ-VAE Mean Poolings", "vqvae_quant_d8", "Mean-pooled post-VQ code z_q (D=8)"),
-            ("Level 3: Deterministic Zero-NN Summaries", "raw_summary_d28", "28-feature track moment summary (D=28)"),
+            ("Level 3: Deterministic Zero-NN Summaries", RAW_SUMMARY_NAME, f"{N_SUM}-feature track moment summary (D={N_SUM})"),
             ("Level 3: Deterministic Zero-NN Summaries", "phys_handcrafted_d6", "6-observable displaced/kinematic summary (D=6)"),
             ("Level 3: Untrained Control", "random_init_d64", "Random-init SetTransformer (D=64)"),
         ]
@@ -442,8 +487,7 @@ def run_scratch_curves_v3(device: torch.device, logical_gpu: int = 0, token_mode
         x_sm = np.maximum(tc["tokens"][sm_indices], 0).astype(np.int16)
         m_sm = tc["mask"][sm_indices]
     else:
-        x_sm = raw6_to_feat7_np(ev_data["raw6"][sm_indices], ev_data["mask"][sm_indices])
-        m_sm = ev_data["mask"][sm_indices]
+        x_sm, m_sm = raw6_to_input_np(ev_data["raw6"][sm_indices], ev_data["mask"][sm_indices], max_tracks=128)
     del ev_data
 
     y_te = sm_labels[sm_te]
@@ -475,15 +519,16 @@ def run_scratch_curves_v3(device: torch.device, logical_gpu: int = 0, token_mode
                     encoder = TokenSetTransformerEncoder(codebook_size=8192, latent_dim=64).to(device)
                 else:
                     sc = fit_track_scaler(x_sm[tr_b], m_sm[tr_b])
-                    mean = sc.mean_.astype(np.float32).reshape(1, 1, 7)
-                    scale = sc.scale_.astype(np.float32).reshape(1, 1, 7)
+                    F_in = x_sm.shape[-1]
+                    mean = sc.mean_.astype(np.float32).reshape(1, 1, F_in)
+                    scale = sc.scale_.astype(np.float32).reshape(1, 1, F_in)
                     xtr = ((x_sm[tr_b] - mean) / scale).astype(np.float32)
                     xtr[~m_sm[tr_b]] = 0.0
                     xva = ((x_sm[va_b] - mean) / scale).astype(np.float32)
                     xva[~m_sm[va_b]] = 0.0
                     x_tr_t = torch.from_numpy(xtr).to(device)
                     x_va_t = torch.from_numpy(xva).to(device)
-                    encoder = SetTransformerEncoder(latent_dim=64, norm_first=True, activation="gelu", use_out_norm=True).to(device)
+                    encoder = SetTransformerEncoder(in_dim=F_in, latent_dim=64, norm_first=True, activation="gelu", use_out_norm=True).to(device)
 
                 m_tr_t = torch.from_numpy(m_sm[tr_b]).to(device)
                 y_tr_t = torch.from_numpy(sm_labels[tr_b].astype(np.int64)).to(device)
@@ -561,7 +606,7 @@ def run_scratch_curves_v3(device: torch.device, logical_gpu: int = 0, token_mode
                 print(f"[{mtag}] N={n_lbl:6d} seed={s} | acc={acc:.4f} auc={auc:.4f} ({time.time()-t0:.1f}s)", flush=True)
 
 
-def run_lpft_curves_v3(device: torch.device, logical_gpu: int = 0):
+def run_lpft_curves_v3(device: torch.device, logical_gpu: int = 0, families: list[str] | None = None):
     """Two-stage Linear-Probe-then-Fine-Tune (Kumar et al. ICLR 2022) on ssl_kinematic_d64 & ssl_tokens_d64."""
     PROBE_V3_DIR.mkdir(parents=True, exist_ok=True)
     out_csv = PROBE_V3_DIR / "lpft_curves_v3.csv"
@@ -575,22 +620,26 @@ def run_lpft_curves_v3(device: torch.device, logical_gpu: int = 0):
     y_te = sm_labels[sm_te]
     y_tr_pool = sm_labels[sm_tr]
 
-    f7_sm = raw6_to_feat7_np(cap_raw6_beam_energy_np(ev_data["raw6"][sm_indices], p_cap=7_000.0), ev_data["mask"][sm_indices])
-    m7_sm = ev_data["mask"][sm_indices]
+    f7_sm, m7_sm = raw6_to_input_np(ev_data["raw6"][sm_indices], ev_data["mask"][sm_indices], max_tracks=128)  # capped vq6
     tc = np.load(CACHE_V3_DIR / "eval_all_vq_tokens_v3.npz")
     tok_sm = np.maximum(tc["tokens"][sm_indices], 0).astype(np.int16)
     mtok_sm = tc["mask"][sm_indices]
     del ev_data
 
-    with open(CKPT_V3_DIR / "ssl_kinematic_d64" / "scaler.pkl", "rb") as f:
-        kin_sc = pickle.load(f)
-    kin_mean = kin_sc.mean_.astype(np.float32).reshape(1, 1, 7)
-    kin_scale = kin_sc.scale_.astype(np.float32).reshape(1, 1, 7)
-    kin_sd = torch.load(CKPT_V3_DIR / "ssl_kinematic_d64" / "encoder.pt", map_location="cpu")
-    tok_sd = torch.load(CKPT_V3_DIR / "ssl_tokens_d64" / "encoder.pt", map_location="cpu")
+    fams = families or ["ssl_kinematic", "ssl_tokens"]
+    F_in = f7_sm.shape[-1]
+    kin_mean = kin_scale = None
+    if "ssl_kinematic" in fams:
+        with open(CKPT_V3_DIR / "ssl_kinematic_d64" / "scaler.pkl", "rb") as f:
+            kin_sc = pickle.load(f)
+        assert len(kin_sc.mean_) == F_in, f"ssl_kinematic_d64 scaler has {len(kin_sc.mean_)} features, input has {F_in}"
+        kin_mean = kin_sc.mean_.astype(np.float32).reshape(1, 1, F_in)
+        kin_scale = kin_sc.scale_.astype(np.float32).reshape(1, 1, F_in)
+    kin_sd = torch.load(CKPT_V3_DIR / "ssl_kinematic_d64" / "encoder.pt", map_location="cpu") if "ssl_kinematic" in fams else None
+    tok_sd = torch.load(CKPT_V3_DIR / "ssl_tokens_d64" / "encoder.pt", map_location="cpu") if "ssl_tokens" in fams else None
 
-    with HardwareCarbonTracker("eval_lpft_v3", "low_label_lpft", logical_gpu=logical_gpu):
-        for fam in ["ssl_kinematic", "ssl_tokens"]:
+    with HardwareCarbonTracker(f"eval_lpft_v3_{'_'.join(fams)}", "low_label_lpft", logical_gpu=logical_gpu):
+        for fam in fams:
             mtag = f"{fam}_lpft_d64"
             is_tok = fam == "ssl_tokens"
             for n_lbl in [100, 1_000, 10_000, 100_000]:
@@ -615,8 +664,7 @@ def run_lpft_curves_v3(device: torch.device, logical_gpu: int = 0):
                         x_va_t = torch.from_numpy(tok_sm[va_b].astype(np.int64)).to(device)
                         m_va_t = torch.from_numpy(mtok_sm[va_b]).to(device)
                     else:
-                        encoder = SetTransformerEncoder(latent_dim=64, norm_first=True, activation="gelu", use_out_norm=True).to(device)
-                        encoder.load_state_dict(kin_sd)
+                        encoder = load_set_encoder_checked(kin_sd, 64, F_in, device)
                         xtr = ((f7_sm[tr_b] - kin_mean) / kin_scale).astype(np.float32)
                         xtr[~m7_sm[tr_b]] = 0.0
                         xva = ((f7_sm[va_b] - kin_mean) / kin_scale).astype(np.float32)
@@ -800,12 +848,12 @@ def run_nplm_sweep_v3(device: torch.device, logical_gpu: int = 0, shard: str | N
 
     n_r = 500_000  # leaves 999,999 strictly disjoint SM events in evaluation_pu0!
     n_b = 100_000  # fixed N_D = 100,000 ((100k - N_S) SM + N_S BSM)
-    m_centers = 316
+    m_centers = resolve_m_centers(n_r)
     n_null = 250
     n_sig = 100
     fracs = [0.0025, 0.005, 0.01, 0.025, 0.05]
 
-    with HardwareCarbonTracker(f"nplm_sweep_{shard.replace('/','of') if shard else 'all'}", "nplm_sweep", logical_gpu=logical_gpu):
+    with HardwareCarbonTracker(f"nplm_sweep_{task_tag(shard, models_filter)}", "nplm_sweep", logical_gpu=logical_gpu, metadata={"m_centers": m_centers}):
         rows = []
         for fpath in npz_files:
             mname = Path(fpath).stem
@@ -864,7 +912,7 @@ def run_nplm_sweep_v3(device: torch.device, logical_gpu: int = 0, shard: str | N
                     "latent_dim": int(z.shape[1]),
                     "n_r": n_r,
                     "n_d_fixed": n_b,
-                    "m_centers": m_centers,
+                    **m_centers_meta(n_r, m_centers),
                     "sigma": basis["sigma"],
                     "null_calibration": cal,
                     "thr_alpha_1e-2": thr_99,
@@ -883,12 +931,14 @@ def run_nplm_sweep_v3(device: torch.device, logical_gpu: int = 0, shard: str | N
 
             with open(jpath) as f:
                 res = json.load(f)
+            _check_cached_m(jpath, res, m_centers)
             cal = res["null_calibration"]
             for sname, sdict in res["signals"].items():
                 for fstr, fdict in sdict.items():
                     rows.append({
                         "model": mname,
                         "latent_dim": res["latent_dim"],
+                        "m_centers": res["m_centers"],
                         "signal": sname,
                         "frac": float(fstr),
                         "null_mean": cal["mean"],
@@ -923,7 +973,7 @@ def run_nplm_highstats_v3(device: torch.device, logical_gpu: int = 0, shard: str
         "ssl_kinematic_d64", "ssl_tokens_d64", "ssl_tokens_d8",
         "ae_transformer_d32", "ae_mlp_d32",
         "vqvae_code_d8", "vqvae_quant_d8",
-        "raw_summary_d28", "phys_handcrafted_d6", "random_init_d64",
+        RAW_SUMMARY_NAME, "phys_handcrafted_d6", "random_init_d64",
     ]
     if models_filter:
         rep_models = [m for m in rep_models if m in models_filter]
@@ -931,11 +981,11 @@ def run_nplm_highstats_v3(device: torch.device, logical_gpu: int = 0, shard: str
 
     n_r = 500_000
     n_b = 100_000
-    m_centers = 316
+    m_centers = resolve_m_centers(n_r)
     n_cal, n_val, n_sig = 5_000, 5_000, 200
     fracs = [0.0025, 0.005, 0.01, 0.025]
 
-    with HardwareCarbonTracker(f"nplm_highstats_{shard.replace('/','of') if shard else 'all'}", "nplm_highstats", logical_gpu=logical_gpu):
+    with HardwareCarbonTracker(f"nplm_highstats_{task_tag(shard, models_filter)}", "nplm_highstats", logical_gpu=logical_gpu, metadata={"m_centers": m_centers}):
         rows = []
         for mname in rep_models:
             fpath = EMBED_V3_DIR / f"{mname}.npz"
@@ -1001,6 +1051,9 @@ def run_nplm_highstats_v3(device: torch.device, logical_gpu: int = 0, shard: str
 
                 res = {
                     "model": mname,
+                    **m_centers_meta(n_r, m_centers),
+                    "n_d_fixed": n_b,
+                    "sigma": basis["sigma"],
                     "n_cal_null": n_cal,
                     "n_val_null": n_val,
                     "thr_alpha_1e-2": thr_1e2,
@@ -1026,10 +1079,12 @@ def run_nplm_highstats_v3(device: torch.device, logical_gpu: int = 0, shard: str
 
             with open(jpath) as f:
                 res = json.load(f)
+            _check_cached_m(jpath, res, m_centers)
             for sname, sdict in res["signals"].items():
                 for fstr, fd in sdict.items():
                     rows.append({
                         "model": mname,
+                        "m_centers": res["m_centers"],
                         "signal": sname,
                         "frac": float(fstr),
                         "val_fpr_1e2": res["val_fpr_1e-2"],
@@ -1050,13 +1105,15 @@ def run_nplm_highstats_v3(device: torch.device, logical_gpu: int = 0, shard: str
 def run_nplm_checks_v3(device: torch.device, logical_gpu: int = 0):
     """
     1. Fixed-N_D vs. Poisson-fluctuated N_D check (1% injection, N_B=100k, N_R=500k)
-    2. ZCA shrinkage whitening check (supcon_d64, ssl_kinematic_d64, raw_summary_d28, ssl_tokens_d64)
+    2. ZCA shrinkage whitening check (supcon_d64, ssl_kinematic_d64, raw_summary_d24, ssl_tokens_d64)
+    Every CSV row carries m_centers.
     """
     out_dir = NPLM_V3_DIR / "checks"
     out_dir.mkdir(parents=True, exist_ok=True)
-    n_r, n_b, m_centers = 500_000, 100_000, 316
+    n_r, n_b = 500_000, 100_000
+    m_centers = resolve_m_centers(n_r)
 
-    with HardwareCarbonTracker("nplm_checks_v3", "nplm_checks", logical_gpu=logical_gpu):
+    with HardwareCarbonTracker("nplm_checks_v3", "nplm_checks", logical_gpu=logical_gpu, metadata={"m_centers": m_centers}):
         # 1. Poisson-N_D check
         pois_rows = []
         for mname in ["ssl_kinematic_d64", "phys_handcrafted_d6", "vqvae_quant_d8"]:
@@ -1089,7 +1146,7 @@ def run_nplm_checks_v3(device: torch.device, logical_gpu: int = 0):
                         pdata = torch.cat([basis["phi_pool"][torch.from_numpy(ib).to(device)], psig[torch.from_numpy(isg).to(device)]], dim=0)
                         t_sig[i] = train_newton_gpu(basis["phi_ref"], pdata, basis["k_mm_f64"], n_b, n_r)
                     pois_rows.append({
-                        "model": mname, "mode": mode, "signal": sname,
+                        "model": mname, "mode": mode, "signal": sname, "m_centers": m_centers,
                         "null_mean": mu0, "null_std": sd0,
                         "t_median_1pct": float(np.median(t_sig)),
                         "snr_1pct": float((np.median(t_sig) - mu0) / max(sd0, 1e-6)),
@@ -1099,7 +1156,7 @@ def run_nplm_checks_v3(device: torch.device, logical_gpu: int = 0):
 
         # 2. ZCA whitening check
         zca_rows = []
-        for mname in ["supcon_d64", "supervised_e2e_d64", "ssl_kinematic_d64", "ssl_tokens_d64", "raw_summary_d28", "phys_handcrafted_d6"]:
+        for mname in ["supcon_d64", "supervised_e2e_d64", "ssl_kinematic_d64", "ssl_tokens_d64", RAW_SUMMARY_NAME, "phys_handcrafted_d6"]:
             fpath = EMBED_V3_DIR / f"{mname}.npz"
             if not fpath.exists():
                 continue
@@ -1127,7 +1184,7 @@ def run_nplm_checks_v3(device: torch.device, logical_gpu: int = 0):
                         for _ in range(100)
                     ], dtype=np.float64)
                     zca_rows.append({
-                        "model": mname, "transform": tmode, "signal": sname,
+                        "model": mname, "transform": tmode, "signal": sname, "m_centers": m_centers,
                         "snr_1pct": float((np.median(t_sig) - mu0) / max(sd0, 1e-6)),
                         "power_1e2_1pct": float((t_sig > thr).mean()),
                     })
@@ -1156,24 +1213,26 @@ def run_nd_scaling_v3(device: torch.device, logical_gpu: int = 0, models_filter:
         "ssl_tokens_d64",
         "ssl_kinematic_d64",
         "supcon_d64",
-        "raw_summary_d28",
+        RAW_SUMMARY_NAME,
     ]
     if models_filter:
         models = [m for m in models if m in models_filter]
     n_r = 1_000_000
     nd_grid = [25_000, 50_000, 100_000, 250_000, 480_000]
     fracs = [0.0007, 0.0015, 0.0025, 0.0050]
-    m_centers = 316
+    m_centers = resolve_m_centers(n_r)  # 1000 for N_R = 1e6
     n_cal, n_val, n_sig = 1_000, 1_000, 200
 
-    tag_m = "_".join(models) if len(models) == 1 else "all"
-    with HardwareCarbonTracker(f"nplm_nd_scaling_{tag_m}", "nplm_nd_scaling", logical_gpu=logical_gpu):
+    with HardwareCarbonTracker(f"nplm_nd_scaling_{task_tag(None, models_filter)}", "nplm_nd_scaling", logical_gpu=logical_gpu, metadata={"m_centers": m_centers}):
         for mname in models:
             fpath = EMBED_V3_DIR / f"{mname}.npz"
             if not fpath.exists():
                 continue
             m_json = out_dir / f"nd_scaling_{mname}.json"
             m_res = json.load(open(m_json)) if m_json.exists() else {}
+            for nd_k, v in m_res.items():
+                if isinstance(v, dict):
+                    _check_cached_m(m_json, v, m_centers)
             if all(str(nd) in m_res for nd in nd_grid):
                 continue
             data = np.load(fpath)
@@ -1249,7 +1308,8 @@ def run_nd_scaling_v3(device: torch.device, logical_gpu: int = 0, models_filter:
                         }
 
                 m_res[nd_key] = {
-                    "n_r": n_r,
+                    **m_centers_meta(n_r, m_centers),
+                    "sigma": float(sigma),
                     "n_d": nd,
                     "null_mean": mu0,
                     "null_std": sd0,
@@ -1317,20 +1377,21 @@ def run_figure_extras_v3(device: torch.device, logical_gpu: int = 0):
       3. Extended ZCA whitening on ae_mlp_d32, ae_transformer_d32, vqvae_code_d8, vqvae_quant_d8, ssl_tokens_d8
       4. Multiplicity-reweighted & (d0, z0)=0 impact-parameter masked 1% Higgs Portal NPLM controls -> physics_controls_v3.csv
     """
-    from common import MLPEncoder, compute_summaries28_np, raw6_to_vqvae6_np
+    from common import MLPEncoder, compute_event_summaries_np, raw6_to_vqvae6_np
     from phase2_prepare_and_extract import compute_handcrafted6_np, extract_set_transformer
     from vqvae_tracks import TrackVQVAE
 
     chk_dir = NPLM_V3_DIR / "checks"
     chk_dir.mkdir(parents=True, exist_ok=True)
-    n_r, n_b, m_centers = 500_000, 100_000, 316
+    n_r, n_b = 500_000, 100_000
+    m_centers = resolve_m_centers(n_r)
 
-    with HardwareCarbonTracker("eval_figure_extras_v3", "nplm_controls", logical_gpu=logical_gpu):
+    with HardwareCarbonTracker("eval_figure_extras_v3", "nplm_controls", logical_gpu=logical_gpu, metadata={"m_centers": m_centers}):
         # 1. Additive rate+shape NPLM
         add_csv = chk_dir / "nplm_additive_v3.csv"
-        if not add_csv.exists():
+        if not _csv_done(add_csv, m_centers):
             add_rows = []
-            for mname in ["ae_transformer_d64", "raw_summary_d28", "ssl_kinematic_d64", "supcon_d64", "random_init_d64"]:
+            for mname in ["ae_transformer_d64", RAW_SUMMARY_NAME, "ssl_kinematic_d64", "supcon_d64", "random_init_d64"]:
                 fpath = EMBED_V3_DIR / f"{mname}.npz"
                 if not fpath.exists():
                     continue
@@ -1356,14 +1417,17 @@ def run_figure_extras_v3(device: torch.device, logical_gpu: int = 0):
                         )
                         for _ in range(80)
                     ], dtype=np.float64)
-                    add_rows.append({"model": mname, "signal": "higgs_portal_v2", "frac": frac, "null_mean": mu0, "null_std": sd0, "t_median": float(np.median(t_sig))})
+                    add_rows.append({"model": mname, "signal": "higgs_portal_v2", "frac": frac, "null_mean": mu0, "null_std": sd0, "t_median": float(np.median(t_sig)), "m_centers": m_centers})
             pd.DataFrame(add_rows).to_csv(add_csv, index=False)
 
         # 2. Calibration + signal t-arrays for ae_transformer_d32
         cal_npz = chk_dir / "ae_transformer_d32_cal_arrays_v3.npz"
         hs_j = NPLM_V3_DIR / "highstats_10k" / "ae_transformer_d32_highstats_10k.json"
+        if cal_npz.exists() and ("m_centers" not in np.load(cal_npz).files or int(np.load(cal_npz)["m_centers"]) != m_centers):
+            raise RuntimeError(f"{cal_npz} was computed with a different m_centers; use a new results root.")
         if not cal_npz.exists() and hs_j.exists():
             hs_d = json.load(open(hs_j))
+            _check_cached_m(hs_j, hs_d, m_centers)
             t_10k = np.array(hs_d["null_t_sample_10k"], dtype=np.float64)
             data = np.load(EMBED_V3_DIR / "ae_transformer_d32.npz")
             basis = _prepare_basis_f32_gpu(data["z"].astype(np.float32), data["labels"], n_r, m_centers, 42, device)
@@ -1377,13 +1441,13 @@ def run_figure_extras_v3(device: torch.device, logical_gpu: int = 0):
                 train_newton_gpu(basis["phi_ref"], torch.cat([basis["phi_pool"][torch.from_numpy(rng.choice(basis["n_pool"], 99_000, replace=False)).to(device)], psig[torch.from_numpy(rng.choice(len(psig), 1_000, replace=False)).to(device)]], dim=0), basis["k_mm_f64"], n_b, n_r)
                 for _ in range(200)
             ])
-            np.savez(cal_npz, t_cal=t_10k[:5000], t_val=t_10k[5000:], higgs_portal_v2_f0p005=t_005, higgs_portal_v2_f0p01=t_010)
+            np.savez(cal_npz, t_cal=t_10k[:5000], t_val=t_10k[5000:], higgs_portal_v2_f0p005=t_005, higgs_portal_v2_f0p01=t_010, m_centers=np.int64(m_centers), n_r=np.int64(n_r))
 
         # 3. Extended ZCA whitening check
         zca_csv = chk_dir / "zca_whitening_ext_v3.csv"
-        if not zca_csv.exists():
+        if not _csv_done(zca_csv, m_centers):
             zca_rows = []
-            for mname in ["raw_summary_d28", "phys_handcrafted_d6", "ae_mlp_d32", "ae_transformer_d32", "vqvae_code_d8", "vqvae_quant_d8", "ssl_tokens_d8", "ssl_tokens_d64", "ssl_kinematic_d64", "supcon_d64"]:
+            for mname in [RAW_SUMMARY_NAME, "phys_handcrafted_d6", "ae_mlp_d32", "ae_transformer_d32", "vqvae_code_d8", "vqvae_quant_d8", "ssl_tokens_d8", "ssl_tokens_d64", "ssl_kinematic_d64", "supcon_d64"]:
                 fpath = EMBED_V3_DIR / f"{mname}.npz"
                 if not fpath.exists():
                     continue
@@ -1398,12 +1462,12 @@ def run_figure_extras_v3(device: torch.device, logical_gpu: int = 0):
                         train_newton_gpu(basis["phi_ref"], torch.cat([basis["phi_pool"][torch.from_numpy(rng.choice(basis["n_pool"], 99_000, replace=False)).to(device)], psig[torch.from_numpy(rng.choice(len(psig), 1_000, replace=False)).to(device)]], dim=0), basis["k_mm_f64"], n_b, n_r)
                         for _ in range(100)
                     ])
-                    zca_rows.append({"model": mname, "transform": tmode, "signal": "higgs_portal_v2", "snr_1pct": float((np.median(t_sig) - mu0) / max(sd0, 1e-6))})
+                    zca_rows.append({"model": mname, "transform": tmode, "signal": "higgs_portal_v2", "snr_1pct": float((np.median(t_sig) - mu0) / max(sd0, 1e-6)), "m_centers": m_centers})
             pd.DataFrame(zca_rows).to_csv(zca_csv, index=False)
 
         # 4. Multiplicity-reweighted & (d0, z0)=0 masked 1% Higgs Portal NPLM controls on v3 checkpoints!
         ctrl_csv = chk_dir / "physics_controls_v3.csv"
-        if not ctrl_csv.exists():
+        if not _csv_done(ctrl_csv, m_centers):
             ev256 = load_events_v3(EVAL_PARQUET, max_tracks=256, sm_only=False)
             ev128 = load_events_v3(EVAL_PARQUET, max_tracks=128, sm_only=False)
             lbl = ev128["labels"]
@@ -1428,35 +1492,32 @@ def run_figure_extras_v3(device: torch.device, logical_gpu: int = 0):
             raw6_128_z[:, :, 0:2] = 0.0
             del ev256
 
-            with open(CKPT_V3_DIR / "physics_baselines" / "scalers.pkl", "rb") as f:
+            with open(CKPT_V3_DIR / "physics_baselines" / f"scalers_{FS}.pkl", "rb") as f:
                 bsc = pickle.load(f)
-            f7_256_z = raw6_to_feat7_np(raw6_256_z, np.arange(256)[None, :] < ntrk_all[:, None])
+            assert bsc.get("feature_set") == FS, f"physics baseline scalers are for {bsc.get('feature_set')}, not {FS}"
             m256 = np.arange(256)[None, :] < ntrk_all[:, None]
-            sum28_z = bsc["sum28_scaler"].transform(compute_summaries28_np(f7_256_z, m256, scaler=bsc["trk_scaler_256"])).astype(np.float32)
+            x256_z, m256 = raw6_to_input_np(raw6_256_z, m256, max_tracks=256)  # capped vq6, T=256, (d0, z0) = 0
+            sum_z = bsc["sum_scaler"].transform(compute_event_summaries_np(x256_z, m256, scaler=bsc["trk_scaler_256"])).astype(np.float32)
             hc6_z = bsc["hc6_scaler"].transform(compute_handcrafted6_np(raw6_256_z, m256)).astype(np.float32)
-            del raw6_256_z, f7_256_z, m256
+            del raw6_256_z, x256_z, m256
 
-            f7_128_z = raw6_to_feat7_np(raw6_128_z, ev128["mask"])
-            f7_128_z_cap = raw6_to_feat7_np(cap_raw6_beam_energy_np(raw6_128_z, p_cap=7_000.0), ev128["mask"])
-            m128 = ev128["mask"]
+            x128_z, m128 = raw6_to_input_np(raw6_128_z, ev128["mask"], max_tracks=128)  # capped vq6, T=128, (d0, z0) = 0
 
             masked_z_map = {
-                "raw_summary_d28": sum28_z,
+                RAW_SUMMARY_NAME: sum_z,
                 "phys_handcrafted_d6": hc6_z,
             }
-            mlp_enc = MLPEncoder(28, 256, 128, 32).to(device).eval()
+            mlp_enc = MLPEncoder(N_SUM, 256, 128, 32).to(device).eval()
             mlp_enc.load_state_dict(torch.load(CKPT_V3_DIR / "ae_mlp_d32" / "encoder.pt", map_location=device))
             with torch.no_grad():
-                masked_z_map["ae_mlp_d32"] = mlp_enc(torch.from_numpy(sum28_z).to(device)).cpu().numpy()
+                masked_z_map["ae_mlp_d32"] = mlp_enc(torch.from_numpy(sum_z).to(device)).cpu().numpy()
 
             for m_st, d_st in [("ae_transformer_d32", 32), ("ssl_kinematic_d64", 64), ("supcon_d64", 64)]:
                 with open(CKPT_V3_DIR / m_st / "scaler.pkl", "rb") as f:
                     sc_m = pickle.load(f)
-                enc = SetTransformerEncoder(latent_dim=d_st, norm_first=True, activation="gelu", use_out_norm=True).to(device).eval()
-                enc.load_state_dict(torch.load(CKPT_V3_DIR / m_st / "encoder.pt", map_location=device))
-                f7_in = f7_128_z_cap if m_st.startswith("ssl_kinematic") else f7_128_z
-                masked_z_map[m_st] = extract_set_transformer(enc, f7_in, m128, sc_m, device, max_t_cap=128)
-            del f7_128_z, f7_128_z_cap
+                enc = load_set_encoder_checked(torch.load(CKPT_V3_DIR / m_st / "encoder.pt", map_location=device), d_st, x128_z.shape[-1], device).eval()
+                masked_z_map[m_st] = extract_set_transformer(enc, x128_z, m128, sc_m, device, max_t_cap=128)
+            del x128_z
 
             # VQ-VAE & Token SSL on (d0, z0)=0
             vq_dir = CKPT_V3_DIR / "vqvae_v3"
@@ -1526,6 +1587,7 @@ def run_figure_extras_v3(device: torch.device, logical_gpu: int = 0):
                 ])
                 ctrl_rows.append({
                     "model": mname,
+                    "m_centers": m_centers,
                     "snr_unmodified": float((np.median(t_unmod) - mu_u) / max(sd_u, 1e-6)),
                     "snr_ntrk_matched": float((np.median(t_ntrk) - mu_u) / max(sd_u, 1e-6)),
                     "snr_d0z0_masked": float((np.median(t_msk) - mu_m) / max(sd_m, 1e-6)),
@@ -1551,7 +1613,17 @@ def main():
     parser.add_argument("--shard", type=str, default=None, help="e.g. 0/2 or 1/2")
     parser.add_argument("--models", type=str, nargs="*", default=None)
     parser.add_argument("--gpu", type=int, default=0)
+    parser.add_argument("--m-centers", type=int, default=None,
+                        help="override the number of NPLM Nystrom centres (default ceil(sqrt(N_R)): 708 at N_R=500k, 1000 at N_R=1e6)")
+    parser.add_argument("--lpft-families", type=str, nargs="*", default=None, choices=["ssl_kinematic", "ssl_tokens"],
+                        help="LP-FT families to run (default both); ssl_tokens is unchanged by the v4 input change")
+    add_results_root_arg(parser)
     args = parser.parse_args()
+    require_explicit_results_root()
+    global M_CENTERS_OVERRIDE
+    M_CENTERS_OVERRIDE = args.m_centers
+    print(f"[v4] results root = {RESULTS_BASE} | input feature set = {FS} | M = {resolve_m_centers(500_000)} at N_R=500k, "
+          f"{resolve_m_centers(1_000_000)} at N_R=1e6", flush=True)
 
     device = torch.device(f"cuda:{args.gpu}") if torch.cuda.is_available() else torch.device("cpu")
     if device.type == "cuda":
@@ -1564,7 +1636,7 @@ def main():
     elif args.step == "tokens_scratch_only":
         run_scratch_curves_v3(device, logical_gpu=args.gpu, token_mode=True)
     elif args.step == "lpft":
-        run_lpft_curves_v3(device, logical_gpu=args.gpu)
+        run_lpft_curves_v3(device, logical_gpu=args.gpu, families=args.lpft_families)
     elif args.step == "nplm_sweep":
         run_nplm_sweep_v3(device, logical_gpu=args.gpu, shard=args.shard, models_filter=args.models)
     elif args.step == "nplm_highstats":

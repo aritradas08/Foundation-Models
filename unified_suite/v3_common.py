@@ -8,9 +8,11 @@ for the v3 unified suite on Aritra's canonical disjoint split:
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import socket
+import sys
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -22,18 +24,72 @@ import torch
 
 from common import (
     AEDecoder,
+    ETA_ACCEPTANCE,
+    INPUT_FEATURE_SET,
     MLPEncoder,
     N_TRACK_FEATS,
+    P_CAP_GEV,
     ProjectionHead,
     SM_LABELS,
+    SSL_AUG_MODES,
     SetTransformerEncoder,
+    VQ6_FEAT_NAMES,
     augment_batch_kinematic_torch,
+    augment_batch_vq6_torch,
+    cap_raw6_beam_energy_np,
+    compute_event_summaries_np,
     compute_summaries28_np,
     fit_track_scaler,
     raw6_to_feat7_np,
+    raw6_to_input_np,
     raw6_to_vqvae6_np,
     symlog_np,
 )
+
+
+def _apply_results_root_from_argv() -> None:
+    """
+    Single results-root setting: `--results-root PATH` on the command line of any v3/v4 entry script
+    (parsed here, before the module-level paths below are built) or the env var FM_RESULTS_BASE.
+    The CLI flag wins over the env var. Every output (checkpoints, embeddings, probes, NPLM, carbon, logs)
+    goes under this root.
+    """
+    argv = sys.argv[1:]
+    for i, a in enumerate(argv):
+        if a == "--results-root" and i + 1 < len(argv):
+            os.environ["FM_RESULTS_BASE"] = argv[i + 1]
+        elif a.startswith("--results-root="):
+            os.environ["FM_RESULTS_BASE"] = a.split("=", 1)[1]
+
+
+_apply_results_root_from_argv()
+
+
+_OLD_V3_ROOTS = {
+    "/global/cfs/cdirs/m4958/usr/danieltm/Side_Work/FoundationModels/results",
+    "/pscratch/sd/d/danieltm/fm_sprint_v3/results",
+}
+
+
+def require_explicit_results_root() -> None:
+    """
+    The v4 (vq6cap) code must not write into a v3 (feat7) results tree: skip-if-exists logic would silently reuse
+    feat7 embeddings there. Require an explicit root (--results-root or FM_RESULTS_BASE) that is not one of the
+    two v3 roots (set FM_ALLOW_V3_ROOT=1 to override on purpose).
+    """
+    root = os.environ.get("FM_RESULTS_BASE")
+    if not root:
+        raise SystemExit("[v4] Set --results-root PATH (or FM_RESULTS_BASE): refusing to default to the v3 results root.")
+    if os.path.realpath(root).rstrip("/") in {os.path.realpath(r) for r in _OLD_V3_ROOTS} and os.environ.get("FM_ALLOW_V3_ROOT") != "1":
+        raise SystemExit(f"[v4] {root} is a v3 (feat7) results root; use a new root (set FM_ALLOW_V3_ROOT=1 to override).")
+
+
+def add_results_root_arg(parser) -> None:
+    """Registers --results-root on an argparse parser (the value is already applied at import time)."""
+    parser.add_argument(
+        "--results-root", type=str, default=None,
+        help="Results root for all outputs (overrides env FM_RESULTS_BASE). Applied at import time.",
+    )
 
 TRAIN_PARQUET_DEFAULT = Path("/global/cfs/cdirs/m4958/usr/aritra08/paper1/dataset/data/training_pu0.parquet")
 EVAL_PARQUET_DEFAULT = Path("/global/cfs/cdirs/m4958/usr/aritra08/paper1/dataset/data/evaluation_pu0.parquet")
@@ -55,6 +111,25 @@ LOGS_V3_DIR = RESULTS_BASE / "logs_v3"
 FIGURES_V3_DIR = RESULTS_BASE / "figures_v3"
 
 DIMS_V3 = [2, 4, 8, 16, 32, 64]
+
+
+def feature_set_tag() -> str:
+    """Feature-set name embedded in every derived cache / scaler file name (never reuse caches across inputs)."""
+    return INPUT_FEATURE_SET
+
+
+def task_tag(shard: str | None = None, models: list[str] | None = None) -> str:
+    """Unique, filesystem-safe suffix for carbon-log task ids of sharded / model-filtered eval runs."""
+    parts = []
+    if shard:
+        parts.append(shard.replace("/", "of"))
+    if models:
+        ms = sorted(models)
+        if len(ms) <= 2:
+            parts.append("_".join(ms))
+        else:
+            parts.append(f"m{len(ms)}-" + hashlib.sha1(",".join(ms).encode()).hexdigest()[:8])
+    return "_".join(parts) if parts else "all"
 
 PROCESS_NAMES_V3 = {
     0: "ttbar",
@@ -164,6 +239,19 @@ def claim_task_nonblocking(task_key: str, stale_sec: float = 10_800.0):
                 pass
 
 
+def load_set_encoder_checked(state_dict: dict, latent_dim: int, expected_in_dim: int, device) -> SetTransformerEncoder:
+    """Builds a SetTransformerEncoder with in_dim read from the checkpoint and refuses a feature-count mismatch."""
+    ck_in = int(state_dict["input_proj.weight"].shape[1])
+    if ck_in != expected_in_dim:
+        raise ValueError(
+            f"Checkpoint expects {ck_in} input features but the data has {expected_in_dim}: "
+            f"refusing to mix feature sets (current set: {INPUT_FEATURE_SET})."
+        )
+    enc = SetTransformerEncoder(in_dim=ck_in, latent_dim=latent_dim, norm_first=True, activation="gelu", use_out_norm=True)
+    enc.load_state_dict(state_dict)
+    return enc.to(device)
+
+
 def set_seed(seed: int = 42):
     np.random.seed(seed)
     torch.manual_seed(seed)
@@ -185,20 +273,6 @@ def compute_effective_rank(z: np.ndarray, max_rows: int = 100_000) -> float:
     p = p / tot
     p = p[p > 1e-18]
     return float(np.exp(-(p * np.log(p)).sum()))
-
-
-def cap_raw6_beam_energy_np(raw6: np.ndarray, p_cap: float = 7_000.0) -> np.ndarray:
-    """
-    Caps unphysical Kalman q/p -> 0 curvature-underflow tracks (150 / 88.3M SM tracks = 1.7 ppm
-    reaching up to 6.0 PeV in training_pu0.parquet) at the LHC proton beam kinematic bound
-    p <= sqrt(s)/2 = 7,000 GeV, preserving exact p_T = p * |sin(theta)| on capped tracks.
-    """
-    out = raw6.copy()
-    over = out[:, :, 2] > p_cap
-    if np.any(over):
-        out[:, :, 2][over] = p_cap
-        out[:, :, 3][over] = p_cap * np.abs(np.sin(out[:, :, 5][over]))
-    return out
 
 
 def _resolve_physical_nvml_index(logical_gpu: int = 0) -> int:
@@ -314,6 +388,11 @@ class HardwareCarbonTracker:
 
         CARBON_V3_DIR.mkdir(parents=True, exist_ok=True)
         out_file = CARBON_V3_DIR / f"{self.task_id}.json"
+        if out_file.exists():
+            # Never overwrite an earlier log (e.g. a later skip-only run of the same task): write a new file.
+            jid = os.environ.get("SLURM_JOB_ID", "local")
+            stamp = time.strftime("%Y%m%dT%H%M%S", time.gmtime())
+            out_file = CARBON_V3_DIR / f"{self.task_id}__job{jid}_{stamp}_{os.getpid()}.json"
         rec = {
             "task_id": self.task_id,
             "category": self.category,
@@ -335,6 +414,8 @@ class HardwareCarbonTracker:
             "total_facility_kwh": total_pue_kwh,
             "co2e_kg_lbnl_0p21": total_pue_kwh * self.CI_LBNL_KG_PER_KWH,
             "co2e_kg_us_camx_0p24": total_pue_kwh * self.CI_CAMX_KG_PER_KWH,
+            "input_feature_set": INPUT_FEATURE_SET,
+            "results_root": str(RESULTS_BASE),
             "timestamp_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             **self.metadata,
         }

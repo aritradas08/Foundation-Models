@@ -9,11 +9,16 @@ Tasks:
   - train_vqvae: Train leak-free SM-only ContextualTrackVQVAE (K=8192, model_dim=128, code_dim=8, 30 ep),
                  cache train/eval VQ tokens, extract vqvae_{encoder_d128,code_d8,quant_d8}, & run fidelity audit
   - train_supcon: Train standardized T=128 8L/8H Pre-LN SetTransformer SupCon (D in {2..64}, proj_out=64 or 2)
-  - train_ssl_kinematic: Train continuous kinematic SSL (D in {2..64}, proj_out=64 or 2, drop/legacy controls, extra seeds)
-  - train_ae_transformer: Train T=128 8L/8H Pre-LN SetTransformer 28-D summary bottleneck AE (D in {2..64})
-  - train_ae_mlp: Train 28-D summary MLP AE (D in {2..64})
+  - train_ssl_kinematic: Train continuous kinematic SSL (D in {2..64}, proj_out=64 or 2, drop control, extra seeds; --ssl-aug jitter|boost)
+  - train_ae_transformer: Train T=128 8L/8H Pre-LN SetTransformer 24-D summary bottleneck AE (D in {2..64})
+  - train_ae_mlp: Train 24-D summary MLP AE (D in {2..64})
   - train_ssl_tokens: Train T=128 8L/8H TokenSetTransformerEncoder SSL over leak-free VQ-VAE tokens (D in {2..64} + seeds)
-  - train_supervised_3level: Train direct end-to-end 3-SM classifiers on {feat7, vq6, ze, tokens} under identical 8L/8H backbone
+  - train_supervised_3level: Train direct end-to-end 3-SM classifiers on {vq6 (capped), ze, tokens} under identical 8L/8H backbone
+
+v4 input change (2026-12-04): every continuous model reads the six tokeniser features
+vq6cap = [symlog d0, symlog z0, ln pT, eta, cos dphi, sin dphi] (dphi to the leading track) computed
+after the 7 TeV momentum cap (common.raw6_to_input_np). Derived caches and scalers carry the feature-set
+name in their file names. Pass --results-root (or FM_RESULTS_BASE) to write to a new root.
 """
 from __future__ import annotations
 
@@ -42,7 +47,6 @@ sys.path.insert(0, str(REPO_ROOT / "Tokenization-scripts" / "scripts"))
 
 from evaluate_vqvae_fidelity import compute_codebook_stats, inv_symlog, metric_1d
 from phase2_prepare_and_extract import compute_handcrafted6_np, extract_set_transformer
-from phase3_referee_hardening import augment_batch_legacy_torch
 from pretrain_ssl_contrastive_tokens import TokenSetTransformerEncoder
 from train_and_extract import simclr_nt_xent_loss
 from v3_common import (
@@ -54,25 +58,31 @@ from v3_common import (
     EVAL_PARQUET,
     FID_V3_DIR,
     HardwareCarbonTracker,
+    INPUT_FEATURE_SET,
     MLPEncoder,
+    N_TRACK_FEATS,
+    P_CAP_GEV,
     PROCESS_NAMES_V3,
     ProjectionHead,
     SM_LABELS,
+    SSL_AUG_MODES,
     SetTransformerEncoder,
     TRAIN_PARQUET,
-    augment_batch_kinematic_torch,
+    add_results_root_arg,
+    require_explicit_results_root,
+    augment_batch_vq6_torch,
     cap_raw6_beam_energy_np,
     claim_task_nonblocking,
-    compute_summaries28_np,
+    compute_event_summaries_np,
+    feature_set_tag,
     fit_track_scaler,
     gpfs_lock,
     load_events_v3,
-    raw6_to_feat7_np,
+    raw6_to_input_np,
     raw6_to_vqvae6_np,
     save_v3_embedding,
     set_seed,
     verify_zero_sm_overlap,
-    claim_task_nonblocking,
 )
 from vqvae_tracks import TrackVQVAE
 
@@ -104,6 +114,57 @@ def supervised_simclr_loss_gpu(p_norm: torch.Tensor, labels: torch.Tensor, tempe
     return -mean_log_pos.mean()
 
 
+# ---- v4 file names: every derived cache / scaler carries the feature-set name ----
+FS = feature_set_tag()
+N_SUM = 4 * N_TRACK_FEATS  # 24 for vq6cap
+RAW_SUMMARY_NAME = f"raw_summary_d{N_SUM}"
+PCA_SUMMARY_NAME = "pca_summary_d8"
+
+
+def shared_scaler_path() -> Path:
+    return CKPT_V3_DIR / f"shared_trk_scaler_mt128_{FS}.pkl"
+
+
+def physics_baseline_scalers_path() -> Path:
+    return CKPT_V3_DIR / "physics_baselines" / f"scalers_{FS}.pkl"
+
+
+def train_sum256_cache_path() -> Path:
+    return CACHE_V3_DIR / f"train_sm_mt256_sum{N_SUM}_{FS}_scaled.npz"
+
+
+def train_sum128_target_cache_paths() -> tuple[Path, Path]:
+    return (
+        CACHE_V3_DIR / f"train_sm_mt128_sum{N_SUM}_{FS}_scaled.npz",
+        CACHE_V3_DIR / f"train_sm_mt128_sum{N_SUM}_{FS}_tgt_scaler.pkl",
+    )
+
+
+def _atomic_pickle(obj, path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.tmp.{os.getpid()}")
+    with open(tmp, "wb") as f:
+        pickle.dump(obj, f)
+    os.replace(tmp, path)
+
+
+def _atomic_savez(path: Path, **arrays) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.stem}.tmp.{os.getpid()}.npz")
+    np.savez(tmp, **arrays)
+    os.replace(tmp, path)
+
+
+def _scaled_input(x: np.ndarray, m: np.ndarray, scaler: StandardScaler) -> np.ndarray:
+    """In-place standardisation of an (N, T, F) input with a per-feature scaler; padding set to 0."""
+    F_in = x.shape[-1]
+    assert len(scaler.mean_) == F_in, f"scaler has {len(scaler.mean_)} features, input has {F_in}"
+    x -= scaler.mean_.astype(np.float32).reshape(1, 1, F_in)
+    x /= scaler.scale_.astype(np.float32).reshape(1, 1, F_in)
+    x[~m] = 0.0
+    return x
+
+
 def run_prepare_caches_and_baselines(device: torch.device, logical_gpu: int = 0, force: bool = False):
     verify_zero_sm_overlap()
     with HardwareCarbonTracker("prepare_caches_and_baselines", "data_and_baselines", logical_gpu=logical_gpu):
@@ -117,90 +178,96 @@ def run_prepare_caches_and_baselines(device: torch.device, logical_gpu: int = 0,
 
         EMBED_V3_DIR.mkdir(parents=True, exist_ok=True)
         CKPT_V3_DIR.mkdir(parents=True, exist_ok=True)
-        with gpfs_lock(EMBED_V3_DIR / "raw_summary_d28.npz"):
-            if force or not (EMBED_V3_DIR / "raw_summary_d28.npz").exists():
-                print("[v3] Computing 4 deterministic zero-NN physics baselines (fit strictly on training_pu0 SM)...", flush=True)
-                feat7_pre256 = raw6_to_feat7_np(tr256["raw6"], tr256["mask"])
-                trk_scaler_256 = fit_track_scaler(feat7_pre256, tr256["mask"])
-                sum28_pre = compute_summaries28_np(feat7_pre256, tr256["mask"], scaler=trk_scaler_256)
-                del feat7_pre256
-                sum28_scaler = StandardScaler().fit(sum28_pre)
-                sum28_pre_s = sum28_scaler.transform(sum28_pre).astype(np.float32)
+        with gpfs_lock(EMBED_V3_DIR / f"{RAW_SUMMARY_NAME}.npz"):
+            if force or not (EMBED_V3_DIR / f"{RAW_SUMMARY_NAME}.npz").exists():
+                print(f"[v4] Computing deterministic zero-NN physics baselines on {FS} (T=256, fit strictly on training_pu0 SM)...", flush=True)
+                x_pre256, m_pre256 = raw6_to_input_np(tr256["raw6"], tr256["mask"], max_tracks=256)
+                trk_scaler_256 = fit_track_scaler(x_pre256, m_pre256)
+                sum_pre = compute_event_summaries_np(x_pre256, m_pre256, scaler=trk_scaler_256)
+                del x_pre256
+                assert sum_pre.shape[1] == N_SUM
+                sum_scaler = StandardScaler().fit(sum_pre)
+                sum_pre_s = sum_scaler.transform(sum_pre).astype(np.float32)
 
-                pca8 = PCA(n_components=8, random_state=42).fit(sum28_pre_s)
-                pca8_scaler = StandardScaler().fit(pca8.transform(sum28_pre_s))
+                pca8 = PCA(n_components=8, random_state=42).fit(sum_pre_s)
+                pca8_scaler = StandardScaler().fit(pca8.transform(sum_pre_s))
 
+                # Handcrafted baselines are unchanged (raw pT, phi, d0; decision C); recomputed deterministically.
                 hc6_pre = compute_handcrafted6_np(tr256["raw6"], tr256["mask"])
                 hc6_scaler = StandardScaler().fit(hc6_pre)
                 mult1_scaler = StandardScaler().fit(hc6_pre[:, 0:1])
 
-                base_ckpt = CKPT_V3_DIR / "physics_baselines"
-                base_ckpt.mkdir(parents=True, exist_ok=True)
-                with open(base_ckpt / "scalers.pkl", "wb") as f:
-                    pickle.dump({
-                        "trk_scaler_256": trk_scaler_256,
-                        "sum28_scaler": sum28_scaler,
-                        "pca8": pca8,
-                        "pca8_scaler": pca8_scaler,
-                        "hc6_scaler": hc6_scaler,
-                        "mult1_scaler": mult1_scaler,
-                    }, f)
+                _atomic_pickle({
+                    "feature_set": FS,
+                    "n_track_feats": N_TRACK_FEATS,
+                    "trk_scaler_256": trk_scaler_256,
+                    "sum_scaler": sum_scaler,
+                    "pca8": pca8,
+                    "pca8_scaler": pca8_scaler,
+                    "hc6_scaler": hc6_scaler,
+                    "mult1_scaler": mult1_scaler,
+                }, physics_baseline_scalers_path())
 
-                np.savez(CACHE_V3_DIR / "train_sm_sum28_scaled.npz", sum28_s=sum28_pre_s, labels=tr256["labels"])
-                del sum28_pre, sum28_pre_s, hc6_pre
+                _atomic_savez(train_sum256_cache_path(), sum_s=sum_pre_s, labels=tr256["labels"], feature_set=np.array(FS))
+                del sum_pre, sum_pre_s, hc6_pre
 
-                feat7_ev256 = raw6_to_feat7_np(ev256["raw6"], ev256["mask"])
-                sum28_ev_s = sum28_scaler.transform(compute_summaries28_np(feat7_ev256, ev256["mask"], scaler=trk_scaler_256)).astype(np.float32)
-                del feat7_ev256
-                pca8_ev_s = pca8_scaler.transform(pca8.transform(sum28_ev_s)).astype(np.float32)
-                hc6_ev = compute_handcrafted6_np(ev256["raw6"], ev256["mask"])
-                hc6_ev_s = hc6_scaler.transform(hc6_ev).astype(np.float32)
-                mult1_ev_s = mult1_scaler.transform(hc6_ev[:, 0:1]).astype(np.float32)
+                x_ev256, m_ev256 = raw6_to_input_np(ev256["raw6"], ev256["mask"], max_tracks=256)
+                sum_ev_s = sum_scaler.transform(compute_event_summaries_np(x_ev256, m_ev256, scaler=trk_scaler_256)).astype(np.float32)
+                del x_ev256
+                pca8_ev_s = pca8_scaler.transform(pca8.transform(sum_ev_s)).astype(np.float32)
 
-                save_v3_embedding("raw_summary_d28", sum28_ev_s, ev256, {"family": "physics_baseline", "max_t": 256})
-                save_v3_embedding("pca_summary_d8", pca8_ev_s, ev256, {
-                    "family": "physics_baseline", "max_t": 256, "pca_explained_var_sum": float(pca8.explained_variance_ratio_.sum())
+                prov_fs = {"family": "physics_baseline", "max_t": 256, "input_feature_set": FS, "p_cap_gev": P_CAP_GEV}
+                save_v3_embedding(RAW_SUMMARY_NAME, sum_ev_s, ev256, dict(prov_fs))
+                save_v3_embedding(PCA_SUMMARY_NAME, pca8_ev_s, ev256, {
+                    **prov_fs, "pca_explained_var_sum": float(pca8.explained_variance_ratio_.sum())
                 })
-                save_v3_embedding("phys_handcrafted_d6", hc6_ev_s, ev256, {"family": "physics_baseline", "max_t": 256})
-                save_v3_embedding("mult_only_d1", mult1_ev_s, ev256, {"family": "physics_baseline", "max_t": 256})
+                hc_names = ["phys_handcrafted_d6", "mult_only_d1"]
+                if force or not all((EMBED_V3_DIR / f"{n}.npz").exists() for n in hc_names):
+                    hc6_ev = compute_handcrafted6_np(ev256["raw6"], ev256["mask"])
+                    hc6_ev_s = hc6_scaler.transform(hc6_ev).astype(np.float32)
+                    mult1_ev_s = mult1_scaler.transform(hc6_ev[:, 0:1]).astype(np.float32)
+                    if force or not (EMBED_V3_DIR / "phys_handcrafted_d6.npz").exists():
+                        save_v3_embedding("phys_handcrafted_d6", hc6_ev_s, ev256, {"family": "physics_baseline", "max_t": 256})
+                    if force or not (EMBED_V3_DIR / "mult_only_d1.npz").exists():
+                        save_v3_embedding("mult_only_d1", mult1_ev_s, ev256, {"family": "physics_baseline", "max_t": 256})
 
         del tr256, ev256
 
-        # 2. Extract shared track scaler (T=128) + random_init_d{2,4,8,16,32,64}
+        # 2. Shared track scaler on capped vq6 (T=128) + random_init_d{2,4,8,16,32,64}
         with gpfs_lock(EMBED_V3_DIR / "random_init_d64.npz"):
             if force or not (EMBED_V3_DIR / "random_init_d64.npz").exists():
                 tr128 = load_events_v3(TRAIN_PARQUET, max_tracks=128, sm_only=True)
-                feat7_tr128 = raw6_to_feat7_np(tr128["raw6"], tr128["mask"])
-                trk_scaler_128 = fit_track_scaler(feat7_tr128, tr128["mask"])
-                del feat7_tr128, tr128
-                s_tmp = CKPT_V3_DIR / f".shared_trk_scaler_mt128.tmp.{os.getpid()}.pkl"
-                with open(s_tmp, "wb") as f:
-                    pickle.dump(trk_scaler_128, f)
-                os.replace(s_tmp, CKPT_V3_DIR / "shared_trk_scaler_mt128.pkl")
+                trk_scaler_128 = _load_shared_trk_scaler_128(tr128, force=force)
+                del tr128
 
-                feat7_ev128 = raw6_to_feat7_np(ev128["raw6"], ev128["mask"])
+                x_ev128, m_ev128 = raw6_to_input_np(ev128["raw6"], ev128["mask"], max_tracks=128)
                 for d in DIMS_V3:
                     rname = f"random_init_d{d}"
                     if not force and (EMBED_V3_DIR / f"{rname}.npz").exists():
                         continue
                     set_seed(900 + d)
-                    enc = SetTransformerEncoder(latent_dim=d, norm_first=True, activation="gelu", use_out_norm=True).to(device)
-                    z_rand = extract_set_transformer(enc, feat7_ev128, ev128["mask"], trk_scaler_128, device, max_t_cap=128)
-                    save_v3_embedding(rname, z_rand, ev128, {"family": "random_init", "max_t": 128})
+                    enc = SetTransformerEncoder(in_dim=N_TRACK_FEATS, latent_dim=d, norm_first=True, activation="gelu", use_out_norm=True).to(device)
+                    z_rand = extract_set_transformer(enc, x_ev128, m_ev128, trk_scaler_128, device, max_t_cap=128)
+                    save_v3_embedding(rname, z_rand, ev128, {"family": "random_init", "max_t": 128, "input_feature_set": FS, "p_cap_gev": P_CAP_GEV})
 
 
-def _load_shared_trk_scaler_128(tr128: dict[str, np.ndarray]) -> StandardScaler:
-    p = CKPT_V3_DIR / "shared_trk_scaler_mt128.pkl"
-    if p.exists():
+def _load_shared_trk_scaler_128(tr128: dict[str, np.ndarray], force: bool = False) -> StandardScaler:
+    """Shared per-track scaler on capped vq6 at T=128 over all training SM tracks (supcon, ssl_kinematic, ae_transformer, random_init)."""
+    p = shared_scaler_path()
+    if p.exists() and not force:
         with open(p, "rb") as f:
-            return pickle.load(f)
-    feat7 = raw6_to_feat7_np(tr128["raw6"], tr128["mask"])
-    sc = fit_track_scaler(feat7, tr128["mask"])
+            sc = pickle.load(f)
+        assert len(sc.mean_) == N_TRACK_FEATS, f"{p} has {len(sc.mean_)} features, expected {N_TRACK_FEATS}"
+        return sc
     CKPT_V3_DIR.mkdir(parents=True, exist_ok=True)
     with gpfs_lock(p):
-        if not p.exists():
-            with open(p, "wb") as f:
-                pickle.dump(sc, f)
+        if p.exists() and not force:
+            with open(p, "rb") as f:
+                return pickle.load(f)
+        x, m = raw6_to_input_np(tr128["raw6"], tr128["mask"], max_tracks=128)
+        sc = fit_track_scaler(x, m)
+        del x
+        _atomic_pickle(sc, p)
     return sc
 
 
@@ -562,25 +629,21 @@ def run_train_supcon(
     with open(save_dir / "scaler.pkl", "wb") as f:
         pickle.dump(scaler, f)
 
-    feat7 = raw6_to_feat7_np(tr_data["raw6"], tr_data["mask"])
-    mean = scaler.mean_.astype(np.float32).reshape(1, 1, 7)
-    scale = scaler.scale_.astype(np.float32).reshape(1, 1, 7)
-    feat7 -= mean
-    feat7 /= scale
-    feat7[~tr_data["mask"]] = 0.0
+    x_in, m_in = raw6_to_input_np(tr_data["raw6"], tr_data["mask"], max_tracks=128)
+    x_in = _scaled_input(x_in, m_in, scaler)
 
     labels_np = tr_data["labels"]
     cls_idx = [torch.from_numpy(np.where(labels_np == c)[0]).to(device) for c in SM_LABELS]
     n_per_cls = 170  # 3 * 170 = 510 balanced batch
     steps_per_ep = min(len(ci) for ci in cls_idx) // n_per_cls
 
-    x_gpu = torch.from_numpy(feat7).to(device)
-    m_gpu = torch.from_numpy(tr_data["mask"]).to(device)
+    x_gpu = torch.from_numpy(x_in).to(device)
+    m_gpu = torch.from_numpy(m_in).to(device)
     len_gpu = torch.from_numpy(tr_data["lengths"]).to(device)
     y_gpu = torch.from_numpy(labels_np).to(device)
-    del feat7, tr_data
+    del x_in, m_in, tr_data
 
-    encoder = SetTransformerEncoder(latent_dim=latent_dim, norm_first=True, activation="gelu", use_out_norm=True).to(device)
+    encoder = SetTransformerEncoder(in_dim=N_TRACK_FEATS, latent_dim=latent_dim, norm_first=True, activation="gelu", use_out_norm=True).to(device)
     proj_head = ProjectionHead(in_dim=latent_dim, hidden_dim=64, out_dim=proj_out).to(device)
     params = list(encoder.parameters()) + list(proj_head.parameters())
     opt = torch.optim.AdamW(params, lr=1e-3, weight_decay=1e-6)
@@ -656,26 +719,40 @@ def run_train_supcon(
     pd.DataFrame(history).to_csv(save_dir / "training_history.csv", index=False)
 
     ev_data = load_events_v3(EVAL_PARQUET, max_tracks=128, sm_only=False)
-    feat7_ev = raw6_to_feat7_np(ev_data["raw6"], ev_data["mask"])
-    z_ev = extract_set_transformer(encoder, feat7_ev, ev_data["mask"], scaler, device, max_t_cap=128)
-    save_v3_embedding(tag, z_ev, ev_data, {"family": "supcon", "max_t": 128, "proj_out": proj_out, "epochs": epochs})
+    x_ev, m_ev = raw6_to_input_np(ev_data["raw6"], ev_data["mask"], max_tracks=128)
+    z_ev = extract_set_transformer(encoder, x_ev, m_ev, scaler, device, max_t_cap=128)
+    save_v3_embedding(tag, z_ev, ev_data, {
+        "family": "supcon", "max_t": 128, "proj_out": proj_out, "epochs": epochs,
+        "input_feature_set": FS, "p_cap_gev": P_CAP_GEV,
+    })
 
 
 def run_train_ssl_kinematic(
     latent_dim: int,
     proj_out: int = 64,
     drop_prob: float = 0.0,
-    legacy_aug: bool = False,
     seed_idx: int = 0,
     epochs: int = 20,
     batch_size: int = 512,
     device: torch.device = torch.device("cuda"),
     logical_gpu: int = 0,
     force: bool = False,
+    ssl_aug: str = "jitter",
+    boost_eta_max: float = 0.5,
+    tag_suffix: str = "",
+    eta_acceptance: float = 2.5,
 ):
-    if legacy_aug:
-        tag = f"ssl_legacy_aug_d{latent_dim}"
-    elif drop_prob > 0.0:
+    """
+    Continuous kinematic SSL on vq6cap inputs. ssl_aug selects the view augmentation
+    (common.augment_batch_vq6_torch): "jitter" (default) or "boost" (jitter + common eta shift
+    delta ~ U(-boost_eta_max, boost_eta_max) with |eta| > 2.5 tracks removed). The model name does not
+    depend on ssl_aug unless tag_suffix is given (e.g. "_boost" to train both modes side by side);
+    the mode is recorded in the checkpoint dir (aug_config.json), the embedding provenance and the carbon log,
+    and a resume with a different mode is refused.
+    """
+    if ssl_aug not in SSL_AUG_MODES:
+        raise ValueError(f"ssl_aug must be one of {SSL_AUG_MODES}")
+    if drop_prob > 0.0:
         tag = f"ssl_kinematic_drop_d{latent_dim}"
     elif proj_out != 64:
         tag = f"ssl_kinematic_d{latent_dim}_proj{proj_out}"
@@ -683,6 +760,7 @@ def run_train_ssl_kinematic(
         tag = f"ssl_kinematic_d{latent_dim}_s{seed_idx}"
     else:
         tag = f"ssl_kinematic_d{latent_dim}"
+    tag = tag + tag_suffix
 
     if not force and (EMBED_V3_DIR / f"{tag}.npz").exists():
         print(f"[{tag}] Already exists, skipping.", flush=True)
@@ -690,27 +768,27 @@ def run_train_ssl_kinematic(
 
     save_dir = CKPT_V3_DIR / tag
     save_dir.mkdir(parents=True, exist_ok=True)
-    set_seed(42 + latent_dim + 1000 * seed_idx + (77 if legacy_aug else 0) + proj_out)
+    aug_cfg = {
+        "input_feature_set": FS, "ssl_aug": ssl_aug,
+        "boost_eta_max": float(boost_eta_max) if ssl_aug == "boost" else None,
+        "eta_acceptance": float(eta_acceptance) if ssl_aug == "boost" else None, "angle_noise_rad": 0.02, "p_noise_rel": 0.05,
+        "d0_noise_rel": 0.10, "z0_noise_rel": 0.10, "drop_prob": float(drop_prob),
+        "global_azimuthal_rotation": False, "dphi_reference": "stored rank-0 track (jittered), no re-sort",
+    }
+    cfg_path = save_dir / "aug_config.json"
+    if cfg_path.exists() and not force:
+        old_cfg = json.loads(cfg_path.read_text())
+        if old_cfg != aug_cfg:
+            raise RuntimeError(f"[{tag}] {cfg_path} records a different augmentation config {old_cfg}; refusing to resume with {aug_cfg}. Use --force or a new --tag-suffix.")
+    else:
+        cfg_path.write_text(json.dumps(aug_cfg, indent=2))
+    # Seed formula as in v3 minus the legacy term; the boost mode gets its own offset.
+    set_seed(42 + latent_dim + 1000 * seed_idx + proj_out + (31 if ssl_aug == "boost" else 0))
 
     tr_data = load_events_v3(TRAIN_PARQUET, max_tracks=128, sm_only=True)
-    raw6_tr = cap_raw6_beam_energy_np(tr_data["raw6"], p_cap=7_000.0)
-    bc_sc_path = CKPT_V3_DIR / "beam_capped_trk_scaler_mt128.pkl"
-    if bc_sc_path.exists():
-        with open(bc_sc_path, "rb") as f:
-            scaler = pickle.load(f)
-    else:
-        with gpfs_lock(bc_sc_path):
-            if bc_sc_path.exists():
-                with open(bc_sc_path, "rb") as f:
-                    scaler = pickle.load(f)
-            else:
-                f7_tmp = raw6_to_feat7_np(raw6_tr, tr_data["mask"])
-                scaler = fit_track_scaler(f7_tmp, tr_data["mask"])
-                del f7_tmp
-                stmp = bc_sc_path.with_name(f".bc_scaler.tmp.{os.getpid()}.pkl")
-                with open(stmp, "wb") as f:
-                    pickle.dump(scaler, f)
-                os.replace(stmp, bc_sc_path)
+    # Same capped-vq6 scaler as supcon / ae_transformer (the cap is applied inside raw6_to_input_np).
+    scaler = _load_shared_trk_scaler_128(tr_data)
+    raw6_tr = cap_raw6_beam_energy_np(tr_data["raw6"], p_cap=P_CAP_GEV)
     with open(save_dir / "scaler.pkl", "wb") as f:
         pickle.dump(scaler, f)
 
@@ -724,7 +802,7 @@ def run_train_ssl_kinematic(
     len_gpu = torch.from_numpy(tr_data["lengths"]).to(device)
     del raw6_tr, tr_data
 
-    encoder = SetTransformerEncoder(latent_dim=latent_dim, norm_first=True, activation="gelu", use_out_norm=True).to(device)
+    encoder = SetTransformerEncoder(in_dim=N_TRACK_FEATS, latent_dim=latent_dim, norm_first=True, activation="gelu", use_out_norm=True).to(device)
     proj_head = ProjectionHead(in_dim=latent_dim, hidden_dim=64, out_dim=proj_out).to(device)
     params = list(encoder.parameters()) + list(proj_head.parameters())
     opt = torch.optim.AdamW(params, lr=1e-3, weight_decay=1e-6)
@@ -747,7 +825,8 @@ def run_train_ssl_kinematic(
 
     with HardwareCarbonTracker(
         f"train_{tag}", "pretrain_ssl_kinematic", logical_gpu=logical_gpu,
-        metadata={"latent_dim": latent_dim, "proj_out": proj_out, "drop_prob": drop_prob, "legacy_aug": legacy_aug, "seed_idx": seed_idx, "epochs": epochs},
+        metadata={"latent_dim": latent_dim, "proj_out": proj_out, "drop_prob": drop_prob, "seed_idx": seed_idx, "epochs": epochs,
+                  "ssl_aug": ssl_aug, "boost_eta_max": aug_cfg["boost_eta_max"], "eta_acceptance": aug_cfg["eta_acceptance"]},
         prior_wall_sec=prior_sec, prior_gpu_joules=prior_j,
     ) as tracker:
         for epoch in range(start_ep, epochs + 1):
@@ -763,12 +842,8 @@ def run_train_ssl_kinematic(
                 r6_b = raw6_gpu[idx, :mt, :]
                 m_b = mask_gpu[idx, :mt]
 
-                if legacy_aug:
-                    x1, m1 = augment_batch_legacy_torch(r6_b, m_b, mean_t, scale_t)
-                    x2, m2 = augment_batch_legacy_torch(r6_b, m_b, mean_t, scale_t)
-                else:
-                    x1, m1 = augment_batch_kinematic_torch(r6_b, m_b, mean_t, scale_t, drop_prob=drop_prob)
-                    x2, m2 = augment_batch_kinematic_torch(r6_b, m_b, mean_t, scale_t, drop_prob=drop_prob)
+                x1, m1 = augment_batch_vq6_torch(r6_b, m_b, mean_t, scale_t, mode=ssl_aug, drop_prob=drop_prob, boost_eta_max=boost_eta_max, eta_acceptance=eta_acceptance)
+                x2, m2 = augment_batch_vq6_torch(r6_b, m_b, mean_t, scale_t, mode=ssl_aug, drop_prob=drop_prob, boost_eta_max=boost_eta_max, eta_acceptance=eta_acceptance)
 
                 with torch.amp.autocast("cuda", dtype=torch.bfloat16):
                     z1 = encoder(x1, m1)
@@ -805,11 +880,13 @@ def run_train_ssl_kinematic(
     pd.DataFrame(history).to_csv(save_dir / "training_history.csv", index=False)
 
     ev_data = load_events_v3(EVAL_PARQUET, max_tracks=128, sm_only=False)
-    feat7_ev = raw6_to_feat7_np(cap_raw6_beam_energy_np(ev_data["raw6"], p_cap=7_000.0), ev_data["mask"])
-    z_ev = extract_set_transformer(encoder, feat7_ev, ev_data["mask"], scaler, device, max_t_cap=128)
+    x_ev, m_ev = raw6_to_input_np(ev_data["raw6"], ev_data["mask"], max_tracks=128)
+    z_ev = extract_set_transformer(encoder, x_ev, m_ev, scaler, device, max_t_cap=128)
     save_v3_embedding(tag, z_ev, ev_data, {
         "family": "ssl_kinematic", "max_t": 128, "proj_out": proj_out,
-        "drop_prob": drop_prob, "legacy_aug": legacy_aug, "seed_idx": seed_idx, "epochs": epochs, "p_cap_gev": 7000.0,
+        "drop_prob": drop_prob, "seed_idx": seed_idx, "epochs": epochs, "p_cap_gev": P_CAP_GEV,
+        "input_feature_set": FS, "ssl_aug": ssl_aug, "boost_eta_max": aug_cfg["boost_eta_max"],
+        "eta_acceptance": aug_cfg["eta_acceptance"],
     })
 
 
@@ -831,32 +908,24 @@ def run_train_ae_transformer(
 
     tr_data = load_events_v3(TRAIN_PARQUET, max_tracks=128, sm_only=True)
     trk_scaler = _load_shared_trk_scaler_128(tr_data)
-    feat7 = raw6_to_feat7_np(tr_data["raw6"], tr_data["mask"])
-    mean = trk_scaler.mean_.astype(np.float32).reshape(1, 1, 7)
-    scale = trk_scaler.scale_.astype(np.float32).reshape(1, 1, 7)
-    feat7 -= mean
-    feat7 /= scale
-    feat7[~tr_data["mask"]] = 0.0
+    x_in, m_in = raw6_to_input_np(tr_data["raw6"], tr_data["mask"], max_tracks=128)
+    x_in = _scaled_input(x_in, m_in, trk_scaler)
 
-    sum28_cache = CACHE_V3_DIR / "train_sm_mt128_sum28_scaled.npz"
-    if sum28_cache.exists():
-        sc_npz = np.load(sum28_cache)
-        sum28_s = sc_npz["sum28_s"]
-        with open(CACHE_V3_DIR / "train_sm_mt128_tgt_scaler.pkl", "rb") as f:
-            tgt_scaler = pickle.load(f)
-    else:
-        with gpfs_lock(sum28_cache):
-            if sum28_cache.exists():
-                sum28_s = np.load(sum28_cache)["sum28_s"]
-                with open(CACHE_V3_DIR / "train_sm_mt128_tgt_scaler.pkl", "rb") as f:
-                    tgt_scaler = pickle.load(f)
-            else:
-                sum28 = compute_summaries28_np(feat7, tr_data["mask"])
-                tgt_scaler = StandardScaler().fit(sum28)
-                sum28_s = tgt_scaler.transform(sum28).astype(np.float32)
-                with open(CACHE_V3_DIR / "train_sm_mt128_tgt_scaler.pkl", "wb") as f:
-                    pickle.dump(tgt_scaler, f)
-                np.savez(sum28_cache, sum28_s=sum28_s)
+    # Target: 24-D [mean, std, max, min] summary of the standardised capped vq6 tracks (T=128),
+    # then standardised per column. Feature-set name in the cache file names.
+    sum_cache, tgt_sc_path = train_sum128_target_cache_paths()
+    with gpfs_lock(sum_cache):
+        if sum_cache.exists() and tgt_sc_path.exists():
+            sum_s = np.load(sum_cache)["sum_s"]
+            with open(tgt_sc_path, "rb") as f:
+                tgt_scaler = pickle.load(f)
+        else:
+            sum_raw = compute_event_summaries_np(x_in, m_in)
+            tgt_scaler = StandardScaler().fit(sum_raw)
+            sum_s = tgt_scaler.transform(sum_raw).astype(np.float32)
+            _atomic_pickle(tgt_scaler, tgt_sc_path)
+            _atomic_savez(sum_cache, sum_s=sum_s, feature_set=np.array(FS))
+    assert sum_s.shape[1] == N_SUM, f"target has {sum_s.shape[1]} columns, expected {N_SUM}"
 
     with open(save_dir / "scaler.pkl", "wb") as f:
         pickle.dump(trk_scaler, f)
@@ -865,14 +934,14 @@ def run_train_ae_transformer(
 
     N = len(tr_data["labels"])
     steps_per_ep = N // batch_size
-    x_gpu = torch.from_numpy(feat7).to(device)
-    m_gpu = torch.from_numpy(tr_data["mask"]).to(device)
+    x_gpu = torch.from_numpy(x_in).to(device)
+    m_gpu = torch.from_numpy(m_in).to(device)
     len_gpu = torch.from_numpy(tr_data["lengths"]).to(device)
-    y_gpu = torch.from_numpy(sum28_s).to(device)
-    del feat7, sum28_s, tr_data
+    y_gpu = torch.from_numpy(sum_s).to(device)
+    del x_in, m_in, sum_s, tr_data
 
-    encoder = SetTransformerEncoder(latent_dim=latent_dim, norm_first=True, activation="gelu", use_out_norm=True).to(device)
-    decoder = AEDecoder(latent_dim=latent_dim, out_dim=28).to(device)
+    encoder = SetTransformerEncoder(in_dim=N_TRACK_FEATS, latent_dim=latent_dim, norm_first=True, activation="gelu", use_out_norm=True).to(device)
+    decoder = AEDecoder(latent_dim=latent_dim, out_dim=N_SUM).to(device)
     params = list(encoder.parameters()) + list(decoder.parameters())
     opt = torch.optim.AdamW(params, lr=1e-3, weight_decay=1e-6)
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=epochs)
@@ -938,9 +1007,12 @@ def run_train_ae_transformer(
     pd.DataFrame(history).to_csv(save_dir / "training_history.csv", index=False)
 
     ev_data = load_events_v3(EVAL_PARQUET, max_tracks=128, sm_only=False)
-    feat7_ev = raw6_to_feat7_np(ev_data["raw6"], ev_data["mask"])
-    z_ev = extract_set_transformer(encoder, feat7_ev, ev_data["mask"], trk_scaler, device, max_t_cap=128)
-    save_v3_embedding(tag, z_ev, ev_data, {"family": "ae_transformer", "max_t": 128, "epochs": epochs})
+    x_ev, m_ev = raw6_to_input_np(ev_data["raw6"], ev_data["mask"], max_tracks=128)
+    z_ev = extract_set_transformer(encoder, x_ev, m_ev, trk_scaler, device, max_t_cap=128)
+    save_v3_embedding(tag, z_ev, ev_data, {
+        "family": "ae_transformer", "max_t": 128, "epochs": epochs,
+        "input_feature_set": FS, "p_cap_gev": P_CAP_GEV, "target_dim": N_SUM,
+    })
 
 
 def run_train_ae_mlp(
@@ -959,23 +1031,24 @@ def run_train_ae_mlp(
     save_dir.mkdir(parents=True, exist_ok=True)
     set_seed(242 + latent_dim)
 
-    s28_cache = CACHE_V3_DIR / "train_sm_sum28_scaled.npz"
-    assert s28_cache.exists(), "Run prepare_caches first!"
-    sum28_tr = np.load(s28_cache)["sum28_s"]
-    sum28_ev_npz = np.load(EMBED_V3_DIR / "raw_summary_d28.npz")
-    sum28_ev = sum28_ev_npz["z"]
+    s_cache = train_sum256_cache_path()
+    assert s_cache.exists(), f"Run prepare_caches first! ({s_cache} missing)"
+    sum_tr = np.load(s_cache)["sum_s"]
+    sum_ev_npz = np.load(EMBED_V3_DIR / f"{RAW_SUMMARY_NAME}.npz")
+    sum_ev = sum_ev_npz["z"]
+    assert sum_tr.shape[1] == N_SUM and sum_ev.shape[1] == N_SUM
     ev_stub = {
-        "labels": sum28_ev_npz["labels"],
-        "event_ids": sum28_ev_npz["event_ids"],
-        "lengths": sum28_ev_npz["n_tracks"],
+        "labels": sum_ev_npz["labels"],
+        "event_ids": sum_ev_npz["event_ids"],
+        "lengths": sum_ev_npz["n_tracks"],
     }
 
-    N = len(sum28_tr)
+    N = len(sum_tr)
     steps_per_ep = N // batch_size
-    x_gpu = torch.from_numpy(sum28_tr).to(device)
+    x_gpu = torch.from_numpy(sum_tr).to(device)
 
-    encoder = MLPEncoder(in_dim=28, hidden_1=256, hidden_2=128, latent_dim=latent_dim).to(device)
-    decoder = AEDecoder(latent_dim=latent_dim, hidden_1=128, hidden_2=256, out_dim=28).to(device)
+    encoder = MLPEncoder(in_dim=N_SUM, hidden_1=256, hidden_2=128, latent_dim=latent_dim).to(device)
+    decoder = AEDecoder(latent_dim=latent_dim, hidden_1=128, hidden_2=256, out_dim=N_SUM).to(device)
     params = list(encoder.parameters()) + list(decoder.parameters())
     opt = torch.optim.AdamW(params, lr=1e-3, weight_decay=1e-6)
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=epochs)
@@ -1009,8 +1082,8 @@ def run_train_ae_mlp(
 
     encoder.eval()
     with torch.no_grad():
-        z_ev = encoder(torch.from_numpy(sum28_ev).to(device)).cpu().numpy()
-    save_v3_embedding(tag, z_ev, ev_stub, {"family": "ae_mlp", "max_t": 256, "epochs": epochs})
+        z_ev = encoder(torch.from_numpy(sum_ev).to(device)).cpu().numpy()
+    save_v3_embedding(tag, z_ev, ev_stub, {"family": "ae_mlp", "max_t": 256, "epochs": epochs, "input_feature_set": FS, "input_dim": N_SUM})
 
 
 def run_train_ssl_tokens(
@@ -1180,26 +1253,30 @@ def run_train_supervised_3level(
     """
     Trains the agreed 3-Level Direct vs. Tokenized Supervised Ceiling Suite under the
     EXACT same 8-layer, 8-head, d_model=64, d_ffn=256 Pre-LN GELU Set Transformer (T=128):
-      - feat7:  supervised_e2e_d64          (raw continuous 7-D tracks)
-      - vq6:    supervised_vq6_e2e_d64      (raw continuous 6-D VQ input coordinates)
-      - ze:     supervised_ze_e2e_d64       (frozen VQ-VAE continuous pre-VQ 8-D latents z_e)
-      - tokens: supervised_tokens_e2e_d64   (frozen VQ-VAE discrete token IDs k* in {0..8191})
+      - vq6:    supervised_e2e_d64          (capped vq6 continuous tracks; the v4 Level-1 row.
+                                             Replaces both the old feat7 supervised_e2e_d64 and supervised_vq6_e2e_d64)
+      - ze:     supervised_ze_e2e_d64       (frozen VQ-VAE continuous pre-VQ 8-D latents z_e; unchanged)
+      - tokens: supervised_tokens_e2e_d64   (frozen VQ-VAE discrete token IDs k* in {0..8191}; unchanged)
     Uses an internal 95% train / 5% val split of training_pu0 SM for best-model selection,
     leaving evaluation_pu0 100% untouched for test evaluation!
     """
     tag_map = {
-        "feat7": f"supervised_e2e_d{latent_dim}",
-        "vq6": f"supervised_vq6_e2e_d{latent_dim}",
+        "vq6": f"supervised_e2e_d{latent_dim}",
         "ze": f"supervised_ze_e2e_d{latent_dim}",
         "tokens": f"supervised_tokens_e2e_d{latent_dim}",
     }
+    # Seed offsets kept from v3 (feat7=0, vq6=1, ze=2, tokens=3): the v4 supervised_e2e_d64 reuses the
+    # seed of the v3 supervised_e2e_d64 (offset 0); ze/tokens keep theirs.
+    seed_offset = {"vq6": 0, "ze": 2, "tokens": 3}
+    if variant not in tag_map:
+        raise ValueError(f"Unknown variant={variant} (feat7 was removed in v4; use vq6)")
     tag = tag_map[variant]
     if not force and (EMBED_V3_DIR / f"{tag}.npz").exists():
         print(f"[{tag}] Already exists, skipping.", flush=True)
         return
     save_dir = CKPT_V3_DIR / tag
     save_dir.mkdir(parents=True, exist_ok=True)
-    set_seed(600 + latent_dim + list(tag_map.keys()).index(variant))
+    set_seed(600 + latent_dim + seed_offset[variant])
 
     tr_data = load_events_v3(TRAIN_PARQUET, max_tracks=128, sm_only=True)
     labels_all = tr_data["labels"]
@@ -1210,25 +1287,13 @@ def run_train_supervised_3level(
     va_idx = np.sort(perm_all[:n_val])
     tr_idx = np.sort(perm_all[n_val:])
 
-    if variant == "feat7":
-        scaler = StandardScaler().fit(raw6_to_feat7_np(tr_data["raw6"][tr_idx], tr_data["mask"][tr_idx])[tr_data["mask"][tr_idx]])
-        with open(save_dir / "scaler.pkl", "wb") as f:
-            pickle.dump(scaler, f)
-        x_np = raw6_to_feat7_np(tr_data["raw6"], tr_data["mask"])
-        x_np = ((x_np - scaler.mean_.astype(np.float32).reshape(1, 1, 7)) / scaler.scale_.astype(np.float32).reshape(1, 1, 7)).astype(np.float32)
-        x_np[~tr_data["mask"]] = 0.0
-        m_np = tr_data["mask"]
-        encoder = SetTransformerEncoder(in_dim=7, latent_dim=latent_dim, norm_first=True, activation="gelu", use_out_norm=True).to(device)
-        is_token_input = False
-
-    elif variant == "vq6":
-        vq6_np, m_np = raw6_to_vqvae6_np(tr_data["raw6"], tr_data["mask"], max_tracks_vq=128)
+    if variant == "vq6":
+        vq6_np, m_np = raw6_to_input_np(tr_data["raw6"], tr_data["mask"], max_tracks=128)
         scaler = StandardScaler().fit(vq6_np[tr_idx][m_np[tr_idx]])
         with open(save_dir / "scaler.pkl", "wb") as f:
             pickle.dump(scaler, f)
-        x_np = ((vq6_np - scaler.mean_.astype(np.float32).reshape(1, 1, 6)) / scaler.scale_.astype(np.float32).reshape(1, 1, 6)).astype(np.float32)
-        x_np[~m_np] = 0.0
-        encoder = SetTransformerEncoder(in_dim=6, latent_dim=latent_dim, norm_first=True, activation="gelu", use_out_norm=True).to(device)
+        x_np = _scaled_input(vq6_np, m_np, scaler)
+        encoder = SetTransformerEncoder(in_dim=N_TRACK_FEATS, latent_dim=latent_dim, norm_first=True, activation="gelu", use_out_norm=True).to(device)
         is_token_input = False
 
     elif variant == "ze":
@@ -1393,15 +1458,8 @@ def run_train_supervised_3level(
     z_list, logits_list = [], []
 
     with torch.no_grad():
-        if variant == "feat7":
-            f7_ev = raw6_to_feat7_np(ev_data["raw6"], ev_data["mask"])
-            z_ev = extract_set_transformer(encoder, f7_ev, ev_data["mask"], scaler, device, max_t_cap=128)
-            for st in range(0, N_ev, 4096):
-                logits_list.append(head(torch.from_numpy(z_ev[st:st+4096]).to(device)).cpu().numpy())
-            logits_ev = np.concatenate(logits_list, axis=0)
-
-        elif variant == "vq6":
-            vq6_ev, m_ev = raw6_to_vqvae6_np(ev_data["raw6"], ev_data["mask"], max_tracks_vq=128)
+        if variant == "vq6":
+            vq6_ev, m_ev = raw6_to_input_np(ev_data["raw6"], ev_data["mask"], max_tracks=128)
             z_ev = extract_set_transformer(encoder, vq6_ev, m_ev, scaler, device, max_t_cap=128)
             for st in range(0, N_ev, 4096):
                 logits_list.append(head(torch.from_numpy(z_ev[st:st+4096]).to(device)).cpu().numpy())
@@ -1449,7 +1507,8 @@ def run_train_supervised_3level(
     print(f"[{tag}] Held-out 1.5M Eval SM Direct E2E Accuracy = {full_sm3_acc:.4f}", flush=True)
     save_v3_embedding(
         tag, z_ev, ev_data,
-        {"family": "supervised_3level", "variant": variant, "max_t": 128, "epochs": epochs, "full_eval_sm3_e2e_acc": full_sm3_acc},
+        {"family": "supervised_3level", "variant": variant, "max_t": 128, "epochs": epochs, "full_eval_sm3_e2e_acc": full_sm3_acc,
+         **({"input_feature_set": FS, "p_cap_gev": P_CAP_GEV} if variant == "vq6" else {})},
         extra={"sm3_logits": logits_ev.astype(np.float32)},
     )
 
@@ -1469,13 +1528,23 @@ def main():
     parser.add_argument("--dim", type=int, default=64)
     parser.add_argument("--proj-out", type=int, default=64)
     parser.add_argument("--drop-prob", type=float, default=0.0)
-    parser.add_argument("--legacy-aug", action="store_true")
     parser.add_argument("--seed-idx", type=int, default=0)
-    parser.add_argument("--variant", type=str, default="feat7", choices=["feat7", "vq6", "ze", "tokens"])
+    parser.add_argument("--variant", type=str, default="vq6", choices=["vq6", "ze", "tokens"])
+    parser.add_argument("--ssl-aug", type=str, default="jitter", choices=list(SSL_AUG_MODES),
+                        help="ssl_kinematic view augmentation: jitter (default) or boost (jitter + common eta shift)")
+    parser.add_argument("--boost-eta-max", type=float, default=0.5,
+                        help="half-width of the uniform eta shift for --ssl-aug boost")
+    parser.add_argument("--boost-eta-acceptance", type=float, default=2.5,
+                        help="for --ssl-aug boost: tracks with |eta + delta| above this are removed from the view")
+    parser.add_argument("--tag-suffix", type=str, default="",
+                        help="optional suffix appended to the ssl_kinematic model name (e.g. _boost)")
     parser.add_argument("--epochs", type=int, default=None)
     parser.add_argument("--gpu", type=int, default=0)
     parser.add_argument("--force", action="store_true")
+    add_results_root_arg(parser)
     args = parser.parse_args()
+    require_explicit_results_root()
+    print(f"[v4] results root = {CKPT_V3_DIR.parent} | input feature set = {FS} | cache dir = {CACHE_V3_DIR}", flush=True)
 
     device = torch.device(f"cuda:{args.gpu}") if torch.cuda.is_available() else torch.device("cpu")
     if device.type == "cuda":
@@ -1497,12 +1566,14 @@ def main():
             else:
                 print(f"[{tkey}] Claimed by another job, skipping.", flush=True)
     elif args.task == "train_ssl_kinematic":
-        tkey = f"ssl_kin_d{args.dim}_p{args.proj_out}_dr{args.drop_prob}_lg{int(args.legacy_aug)}_s{args.seed_idx}"
+        tkey = f"ssl_kin_d{args.dim}_p{args.proj_out}_dr{args.drop_prob}_s{args.seed_idx}{args.tag_suffix}"
         with claim_task_nonblocking(tkey) as ok:
             if ok:
                 run_train_ssl_kinematic(
-                    args.dim, proj_out=args.proj_out, drop_prob=args.drop_prob, legacy_aug=args.legacy_aug,
+                    args.dim, proj_out=args.proj_out, drop_prob=args.drop_prob,
                     seed_idx=args.seed_idx, epochs=args.epochs or 20, device=device, logical_gpu=args.gpu, force=args.force,
+                    ssl_aug=args.ssl_aug, boost_eta_max=args.boost_eta_max, tag_suffix=args.tag_suffix,
+                    eta_acceptance=args.boost_eta_acceptance,
                 )
             else:
                 print(f"[{tkey}] Claimed by another job, skipping.", flush=True)

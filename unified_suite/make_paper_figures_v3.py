@@ -46,11 +46,10 @@ plt.rcParams.update({
 
 MODEL_LABELS = {
     "supcon": "Supervised Contrastive (SupCon)",
-    "supervised_e2e": "Direct Supervised (feat7, D=64)",
-    "supervised_vq6_e2e": "Direct Supervised (vq6, D=64)",
+    "supervised_e2e": "Direct Supervised (vq6, D=64)",
     "supervised_ze_e2e": "Direct Pre-VQ Latent (z_e, D=64)",
     "supervised_tokens_e2e": "Direct Token Classifier (K=8192)",
-    "supervised_scratch": "From-Scratch Continuous (feat7)",
+    "supervised_scratch": "From-Scratch Continuous (vq6)",
     "supervised_tokens_scratch": "From-Scratch Discrete Tokens",
     "ssl_kinematic": "Continuous SSL (Kinematic, Frozen)",
     "ssl_kinematic_lpft": "Continuous SSL + LP-FT (Unfrozen)",
@@ -62,8 +61,8 @@ MODEL_LABELS = {
     "vqvae_encoder": "VQ-VAE Pre-VQ Encoder (D=128)",
     "vqvae_code": "VQ-VAE Pre-VQ Pool (D=8)",
     "vqvae_quant": "VQ-VAE Post-VQ Pool (D=8)",
-    "raw_summary": "Direct 28-D Track Summary (No NN)",
-    "pca_summary": "PCA-8 of 28-D Summary (No NN)",
+    "raw_summary": "Direct 24-D Track Summary (No NN)",
+    "pca_summary": "PCA-8 of 24-D Summary (No NN)",
     "phys_handcrafted": "6-D Physics Observables (No NN)",
     "mult_only": "Track Multiplicity Only (D=1)",
     "random_init": "Random Frozen Set Transformer",
@@ -243,7 +242,7 @@ def plot_latent_pca_and_d2_crowding(embed_dir: Path, fig_dir: Path, paper_img_di
         ("ssl_tokens_d64", "(c) Tokenised SSL (VQ-VAE K=8192, D=64)"),
         ("ae_transformer_d64", "(d) Transformer Summary AE (D=64)"),
         ("vqvae_quant_d8", "(e) VQ-VAE Post-VQ Pool (D=8)"),
-        ("raw_summary_d28", "(f) Direct 28-D Track Summary (No NN)"),
+        ("raw_summary_d24", "(f) Direct 24-D Track Summary (No NN)"),
     ]
     available = [(m, t) for m, t in models_to_plot if (embed_dir / f"{m}.npz").exists()]
     rng = np.random.default_rng(42)
@@ -422,7 +421,7 @@ def plot_probe_scaling_and_label_efficiency(probe_dir: Path, fig_dir: Path, pape
 
         for ref_m, ref_lbl, ref_col, ref_ls in [
             ("supervised_e2e_d64", "Direct Supervised (D=64)", "#003f5c", ":"),
-            ("raw_summary_d28", "Direct 28-D Summary (No NN)", "#1a1a1a", "-."),
+            ("raw_summary_d24", "Direct 24-D Summary (No NN)", "#1a1a1a", "-."),
             ("phys_handcrafted_d6", "6-D Physics Obs. (No NN)", "#bc5090", ":"),
         ]:
             rm = df[df["model"] == ref_m]
@@ -543,7 +542,7 @@ def plot_nplm_figures(nplm_dir: Path, fig_dir: Path, paper_img_dir: Path, overle
             ("vqvae_quant_d8", "VQ-VAE Post-VQ Pool (D=8)", "#a6761d", "-", "D"),
             ("ae_transformer_d32", "Transformer Summary AE (D=32)", "#7570b3", "-", "^"),
             ("ae_mlp_d32", "MLP Summary AE (D=32)", "#D55E00", "-", "o"),
-            ("raw_summary_d28", "Direct 28-D Summary (No NN)", "#1a1a1a", "-.", "s"),
+            ("raw_summary_d24", "Direct 24-D Summary (No NN)", "#1a1a1a", "-.", "s"),
             ("ssl_tokens_d8", "Tokenised SSL (D=8)", "#E69F00", "-", "o"),
             ("ssl_tokens_d64", "Tokenised SSL (D=64)", "#b37700", "--", "o"),
             ("ssl_kinematic_d64", "Continuous SSL Kinematic (D=64)", "#009E73", "-", "o"),
@@ -616,7 +615,7 @@ def plot_nplm_figures(nplm_dir: Path, fig_dir: Path, paper_img_dir: Path, overle
                         color=MODEL_COLORS.get(fam, "black"), label=MODEL_LABELS.get(fam, fam))
             for ref_m, ref_lbl, ref_col, ref_ls in [
                 ("vqvae_quant_d8", "VQ-VAE Post-VQ Pool (D=8)", "#a6761d", "-."),
-                ("raw_summary_d28", "Direct 28-D Summary (No NN)", "#1a1a1a", "-."),
+                ("raw_summary_d24", "Direct 24-D Summary (No NN)", "#1a1a1a", "-."),
                 ("phys_handcrafted_d6", "6-D Physics Obs. (No NN)", "#bc5090", ":"),
             ]:
                 rm = sub_s[sub_s["model"] == ref_m]
@@ -664,7 +663,7 @@ def plot_nplm_figures(nplm_dir: Path, fig_dir: Path, paper_img_dir: Path, overle
         df_ad = pd.read_csv(ad_csv)
         for mname, col, lbl in [
             ("ae_transformer_d64", "#7570b3", "Transformer Summary AE (D=64)"),
-            ("raw_summary_d28", "#1a1a1a", "Direct 28-D Summary (No NN)"),
+            ("raw_summary_d24", "#1a1a1a", "Direct 24-D Summary (No NN)"),
             ("ssl_kinematic_d64", "#009E73", "Continuous SSL Kinematic (D=64)"),
             ("supcon_d64", "#0072B2", "SupCon (D=64)"),
             ("random_init_d64", "#7f7f7f", "Random Transformer (D=64)"),
@@ -738,7 +737,7 @@ def plot_physics_controls_v3(res_dir: Path, nplm_dir: Path, fig_dir: Path, paper
     rep_m = [
         ("phys_handcrafted_d6", "6-D Phys."),
         ("vqvae_quant_d8", "VQ Pool-8"),
-        ("raw_summary_d28", "Direct 28D"),
+        ("raw_summary_d24", "Direct 24D"),
         ("ae_transformer_d32", "Transf. AE"),
         ("ae_mlp_d32", "MLP AE"),
         ("ssl_tokens_d8", "SSL Tok-8"),
@@ -769,7 +768,7 @@ def plot_physics_controls_v3(res_dir: Path, nplm_dir: Path, fig_dir: Path, paper
         zcands = [
             ("phys_handcrafted_d6", "6-D Phys."),
             ("vqvae_quant_d8", "VQ Pool-8"),
-            ("raw_summary_d28", "Direct 28D"),
+            ("raw_summary_d24", "Direct 24D"),
             ("ae_transformer_d32", "Transf. AE"),
             ("ssl_tokens_d64", "SSL Tok-64"),
             ("ssl_kinematic_d64", "SSL Kin-64"),
@@ -809,7 +808,7 @@ def plot_nd_scaling_v3(nplm_dir: Path, fig_dir: Path, paper_img_dir: Path, overl
         ("phys_handcrafted_d6", "6-D Physics Obs. (No NN)", "#bc5090", ":", "v"),
         ("vqvae_quant_d8", "VQ-VAE Post-VQ Pool (D=8)", "#a6761d", "-", "D"),
         ("ae_transformer_d32", "Transformer Summary AE (D=32)", "#7570b3", "-", "^"),
-        ("raw_summary_d28", "Direct 28-D Summary (No NN)", "#1a1a1a", "-.", "s"),
+        ("raw_summary_d24", "Direct 24-D Summary (No NN)", "#1a1a1a", "-.", "s"),
         ("ssl_tokens_d8", "Tokenised SSL (D=8)", "#E69F00", "-", "o"),
         ("ssl_tokens_d64", "Tokenised SSL (D=64)", "#b37700", "--", "o"),
         ("ssl_kinematic_d64", "Continuous SSL Kinematic (D=64)", "#009E73", "-", "o"),
