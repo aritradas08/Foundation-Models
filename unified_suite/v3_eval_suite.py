@@ -976,7 +976,8 @@ def run_nplm_highstats_v3(device: torch.device, logical_gpu: int = 0, shard: str
         RAW_SUMMARY_NAME, "phys_handcrafted_d6", "random_init_d64",
     ]
     if models_filter:
-        rep_models = [m for m in rep_models if m in models_filter]
+        # keep the representative order, then append any extra requested models (e.g. ssl_kinematic_d64_boost)
+        rep_models = [m for m in rep_models if m in models_filter] + [m for m in models_filter if m not in rep_models]
     rep_models = _shard_list(rep_models, shard)
 
     n_r = 500_000

@@ -53,6 +53,8 @@ run_task() {
     probes_all)         "${EVAL[@]}" --step probes ;;
     scratch)            "${EVAL[@]}" --step scratch_only ;;
     lpft_kin)           "${EVAL[@]}" --step lpft --lpft-families ssl_kinematic ;;
+    lpft_tok)           "${EVAL[@]}" --step lpft --lpft-families ssl_tokens ;;
+    tokens_scratch)     "${EVAL[@]}" --step tokens_scratch_only ;;
     sweep:*)            "${EVAL[@]}" --step nplm_sweep --shard "${t#sweep:}" "${MC[@]}" ;;
     sweep_models:*)     "${EVAL[@]}" --step nplm_sweep --models ${t#sweep_models:} "${MC[@]}" ;;
     highstats:*)        "${EVAL[@]}" --step nplm_highstats --models ${t#highstats:} "${MC[@]}" ;;
