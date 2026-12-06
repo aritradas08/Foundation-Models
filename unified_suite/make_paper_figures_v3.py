@@ -92,7 +92,7 @@ MODEL_COLORS = {
 
 
 def parse_family(model_name: str) -> str:
-    for sfx in ("_s1", "_s2", "_proj2"):
+    for sfx in ("_s1", "_s2", "_proj2", "_boost", "_postproj", "_mseed"):
         if model_name.endswith(sfx):
             return model_name
     if "_d" in model_name:
@@ -952,7 +952,8 @@ def generate_latex_tables(res_dir: Path, fig_dir: Path, paper_dir: Path):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--results-dir", type=Path, default=Path("/pscratch/sd/d/danieltm/fm_sprint_v3/results"))
+    ap.add_argument("--results-dir", type=Path, required=True,
+                    help="results root to plot, e.g. .../results/v4_vq6_inputs (no default: the old roots carry feat7 numbers)")
     ap.add_argument("--cache-dir", type=Path, default=Path("/pscratch/sd/d/danieltm/fm_cache_v3"))
     ap.add_argument("--eval-parquet", type=Path, default=Path("/global/cfs/cdirs/m4958/usr/aritra08/paper1/dataset/data/evaluation_pu0.parquet"))
     ap.add_argument("--paper-dir", type=Path, default=Path("/pscratch/sd/d/danieltm/fm_sprint_v3/Foundation-Models/paper"))
