@@ -6,10 +6,10 @@
 #
 # Required env:  FM_RESULTS_BASE   new results root (the python entry points refuse the v3 roots)
 # Optional env:  FM_CACHE_V3_DIR   raw event caches + feature-set-named derived caches (default /pscratch/sd/d/danieltm/fm_cache_v3)
-#                SSL_AUG           jitter (default) | boost      for every ssl_kin_* task
-#                BOOST_ETA_MAX     half-width of the eta shift for SSL_AUG=boost (default 0.5)
-#                BOOST_ETA_ACC     |eta| acceptance for SSL_AUG=boost (default 2.5)
-#                SSL_TAG_SUFFIX    appended to ssl_kinematic model names (default empty; e.g. _boost)
+#                SSL_AUG           jitter_boost (default) | jitter   for every ssl_kin_* task
+#                BOOST_ETA_MAX     half-width of the eta shift for SSL_AUG=jitter_boost (default 0.5)
+#                BOOST_ETA_ACC     |eta| acceptance for SSL_AUG=jitter_boost (default 4.0)
+#                SSL_TAG_SUFFIX    appended to ssl_kinematic model names (default empty; e.g. _jitter)
 #                M_CENTERS         NPLM centres override (default: ceil(sqrt(N_R)) = 708 at N_R=500k, 1000 at N_R=1e6)
 #                PY                python (default /global/common/software/nersc9/pytorch/2.13.0/bin/python)
 set -uo pipefail
@@ -19,9 +19,9 @@ export FM_RESULTS_BASE
 export FM_CACHE_V3_DIR="${FM_CACHE_V3_DIR:-/pscratch/sd/d/danieltm/fm_cache_v3}"
 PY="${PY:-/global/common/software/nersc9/pytorch/2.13.0/bin/python}"
 SUITE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-SSL_AUG="${SSL_AUG:-jitter}"
+SSL_AUG="${SSL_AUG:-jitter_boost}"
 BOOST_ETA_MAX="${BOOST_ETA_MAX:-0.5}"
-BOOST_ETA_ACC="${BOOST_ETA_ACC:-2.5}"
+BOOST_ETA_ACC="${BOOST_ETA_ACC:-4.0}"
 SSL_TAG_SUFFIX="${SSL_TAG_SUFFIX:-}"
 LOGDIR="${FM_RESULTS_BASE}/logs_v3"
 mkdir -p "${LOGDIR}"

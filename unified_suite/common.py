@@ -358,7 +358,7 @@ def augment_batch_kinematic_torch(
     return feat7_scaled, mask_aug
 
 
-SSL_AUG_MODES = ("jitter", "boost")
+SSL_AUG_MODES = ("jitter", "jitter_boost")
 
 
 def augment_batch_vq6_torch(
@@ -385,7 +385,7 @@ def augment_batch_vq6_torch(
          (vq6 only sees dphi, so a common rotation would be an exact no-op).
       2. vq6 recomputed from the jittered values. The dphi reference is the stored rank-0 track
          (index 0 before augmentation, itself jittered); there is no re-sort after the p jitter.
-    mode = "boost": the same jitter, then a longitudinal boost along the beam axis, implemented as one
+    mode = "jitter_boost": the same jitter, then a longitudinal boost along the beam axis, implemented as one
       common shift eta -> eta + delta per view (per event), delta ~ U(-boost_eta_max, +boost_eta_max).
       Tracks with |eta + delta| > eta_acceptance are removed from that view. pT, dphi, d0, z0 are unchanged.
       The leading (index 0) track is never removed: delta is drawn uniformly from the sub-interval of
@@ -423,7 +423,7 @@ def augment_batch_vq6_torch(
     dphi = torch.remainder(phi_aug - phi_aug[:, 0:1] + torch.pi, 2.0 * torch.pi) - torch.pi
 
     mask_aug = mask.clone()
-    if mode == "boost":
+    if mode == "jitter_boost":
         h = float(boost_eta_max)
         A = float(eta_acceptance)
         eta0 = eta[:, 0:1]

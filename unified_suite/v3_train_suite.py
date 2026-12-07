@@ -9,7 +9,7 @@ Tasks:
   - train_vqvae: Train leak-free SM-only ContextualTrackVQVAE (K=8192, model_dim=128, code_dim=8, 30 ep),
                  cache train/eval VQ tokens, extract vqvae_{encoder_d128,code_d8,quant_d8}, & run fidelity audit
   - train_supcon: Train standardized T=128 8L/8H Pre-LN SetTransformer SupCon (D in {2..64}, proj_out=64 or 2)
-  - train_ssl_kinematic: Train continuous kinematic SSL (D in {2..64}, proj_out=64 or 2, drop control, extra seeds; --ssl-aug jitter|boost)
+  - train_ssl_kinematic: Train continuous kinematic SSL (D in {2..64}, proj_out=64 or 2, drop control, extra seeds; --ssl-aug jitter|jitter_boost; default jitter_boost)
   - train_ae_transformer: Train T=128 8L/8H Pre-LN SetTransformer 24-D summary bottleneck AE (D in {2..64})
   - train_ae_mlp: Train 24-D summary MLP AE (D in {2..64})
   - train_ssl_tokens: Train T=128 8L/8H TokenSetTransformerEncoder SSL over leak-free VQ-VAE tokens (D in {2..64} + seeds)
@@ -737,16 +737,16 @@ def run_train_ssl_kinematic(
     device: torch.device = torch.device("cuda"),
     logical_gpu: int = 0,
     force: bool = False,
-    ssl_aug: str = "jitter",
+    ssl_aug: str = "jitter_boost",
     boost_eta_max: float = 0.5,
     tag_suffix: str = "",
-    eta_acceptance: float = 2.5,
+    eta_acceptance: float = 4.0,
 ):
     """
     Continuous kinematic SSL on vq6cap inputs. ssl_aug selects the view augmentation
-    (common.augment_batch_vq6_torch): "jitter" (default) or "boost" (jitter + common eta shift
-    delta ~ U(-boost_eta_max, boost_eta_max) with |eta| > 2.5 tracks removed). The model name does not
-    depend on ssl_aug unless tag_suffix is given (e.g. "_boost" to train both modes side by side);
+    (common.augment_batch_vq6_torch): "jitter" or "jitter_boost" (default; jitter + common eta shift
+    delta ~ U(-boost_eta_max, boost_eta_max) with |eta| > eta_acceptance tracks removed). The model name does not
+    depend on ssl_aug unless tag_suffix is given (e.g. "_jitter" to train both modes side by side);
     the mode is recorded in the checkpoint dir (aug_config.json), the embedding provenance and the carbon log,
     and a resume with a different mode is refused.
     """
@@ -770,8 +770,8 @@ def run_train_ssl_kinematic(
     save_dir.mkdir(parents=True, exist_ok=True)
     aug_cfg = {
         "input_feature_set": FS, "ssl_aug": ssl_aug,
-        "boost_eta_max": float(boost_eta_max) if ssl_aug == "boost" else None,
-        "eta_acceptance": float(eta_acceptance) if ssl_aug == "boost" else None, "angle_noise_rad": 0.02, "p_noise_rel": 0.05,
+        "boost_eta_max": float(boost_eta_max) if ssl_aug == "jitter_boost" else None,
+        "eta_acceptance": float(eta_acceptance) if ssl_aug == "jitter_boost" else None, "angle_noise_rad": 0.02, "p_noise_rel": 0.05,
         "d0_noise_rel": 0.10, "z0_noise_rel": 0.10, "drop_prob": float(drop_prob),
         "global_azimuthal_rotation": False, "dphi_reference": "stored rank-0 track (jittered), no re-sort",
     }
@@ -782,8 +782,8 @@ def run_train_ssl_kinematic(
             raise RuntimeError(f"[{tag}] {cfg_path} records a different augmentation config {old_cfg}; refusing to resume with {aug_cfg}. Use --force or a new --tag-suffix.")
     else:
         cfg_path.write_text(json.dumps(aug_cfg, indent=2))
-    # Seed formula as in v3 minus the legacy term; the boost mode gets its own offset.
-    set_seed(42 + latent_dim + 1000 * seed_idx + proj_out + (31 if ssl_aug == "boost" else 0))
+    # Seed formula as in v3 minus the legacy term; jitter_boost gets its own offset (+31), which the three D=64 seeds of 2026-12-04/06 used.
+    set_seed(42 + latent_dim + 1000 * seed_idx + proj_out + (31 if ssl_aug == "jitter_boost" else 0))
 
     tr_data = load_events_v3(TRAIN_PARQUET, max_tracks=128, sm_only=True)
     # Same capped-vq6 scaler as supcon / ae_transformer (the cap is applied inside raw6_to_input_np).
@@ -1530,14 +1530,14 @@ def main():
     parser.add_argument("--drop-prob", type=float, default=0.0)
     parser.add_argument("--seed-idx", type=int, default=0)
     parser.add_argument("--variant", type=str, default="vq6", choices=["vq6", "ze", "tokens"])
-    parser.add_argument("--ssl-aug", type=str, default="jitter", choices=list(SSL_AUG_MODES),
-                        help="ssl_kinematic view augmentation: jitter (default) or boost (jitter + common eta shift)")
+    parser.add_argument("--ssl-aug", type=str, default="jitter_boost", choices=list(SSL_AUG_MODES),
+                        help="ssl_kinematic view augmentation: jitter_boost (default; jitter + common eta shift) or jitter")
     parser.add_argument("--boost-eta-max", type=float, default=0.5,
-                        help="half-width of the uniform eta shift for --ssl-aug boost")
-    parser.add_argument("--boost-eta-acceptance", type=float, default=2.5,
-                        help="for --ssl-aug boost: tracks with |eta + delta| above this are removed from the view")
+                        help="half-width of the uniform eta shift for --ssl-aug jitter_boost")
+    parser.add_argument("--boost-eta-acceptance", type=float, default=4.0,
+                        help="for --ssl-aug jitter_boost: tracks with |eta + delta| above this are removed from the view")
     parser.add_argument("--tag-suffix", type=str, default="",
-                        help="optional suffix appended to the ssl_kinematic model name (e.g. _boost)")
+                        help="optional suffix appended to the ssl_kinematic model name (e.g. _jitter)")
     parser.add_argument("--epochs", type=int, default=None)
     parser.add_argument("--gpu", type=int, default=0)
     parser.add_argument("--force", action="store_true")
