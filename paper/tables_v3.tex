@@ -1,0 +1,45 @@
+% Auto-generated v3 benchmark tables from make_paper_figures_v3.py
+
+% === TABLE 1: 3-LEVEL CLASSIFICATION BENCHMARK ===
+\begin{tabular}{llcccccc}
+\toprule
+\textbf{Level / Model} & $D$ & $\text{erank}_{\text{SM}}$ & \textbf{Direct Head Acc} & \textbf{Linear Probe Acc} & \textbf{MLP Probe Acc} & \textbf{HP AUC} & \textbf{HV AUC} \\
+\midrule
+\texttt{supervised\_e2e\_d64} & 64 & 1.88 & 0.8180 & 0.8188 & 0.8188 & 0.9437 & 0.9909 \\
+\texttt{supervised\_e2e\_capped\_d64} & 64 & 1.88 & 0.8197 & 0.8206 & 0.8206 & 0.9373 & 0.9931 \\
+\texttt{supervised\_vq6\_e2e\_d64} & 64 & 1.90 & 0.8228 & 0.8231 & 0.8230 & 0.9351 & 0.9857 \\
+\texttt{supervised\_ze\_e2e\_d64} & 64 & 1.92 & 0.8204 & 0.8203 & 0.8201 & 0.9490 & 0.9864 \\
+\texttt{supervised\_zq\_e2e\_d64} & 64 & 1.87 & 0.8088 & 0.8088 & 0.8086 & 0.9468 & 0.9842 \\
+\texttt{supervised\_tokens\_e2e\_d64} & 64 & 1.85 & 0.7428 & 0.7435 & 0.7433 & 0.8810 & 0.9690 \\
+\texttt{supcon\_d64} & 64 & 3.04 & --- & 0.8199 & 0.8207 & 0.9380 & 0.9906 \\
+\texttt{supcon\_capped\_d64} & 64 & 3.23 & --- & 0.8227 & 0.8229 & 0.9389 & 0.9921 \\
+\texttt{ssl\_tokens\_d64} & 64 & 8.10 & --- & 0.6829 & 0.6964 & 0.8965 & 0.9352 \\
+\texttt{ssl\_kinematic\_d64} & 64 & 7.86 & --- & 0.6829 & 0.7010 & 0.8776 & 0.9271 \\
+\texttt{ae\_transformer\_d64} & 64 & 16.32 & --- & 0.6783 & 0.7203 & 0.9135 & 0.9421 \\
+\texttt{ae\_mlp\_d64} & 64 & 15.93 & --- & 0.6413 & 0.7027 & 0.9114 & 0.9511 \\
+\texttt{vqvae\_encoder\_d128} & 128 & 5.57 & --- & 0.6877 & 0.7362 & 0.9544 & 0.9712 \\
+\texttt{vqvae\_code\_d8} & 8 & 5.12 & --- & 0.6146 & 0.6501 & 0.9340 & 0.8595 \\
+\texttt{vqvae\_quant\_d8} & 8 & 5.14 & --- & 0.6127 & 0.6482 & 0.9321 & 0.8591 \\
+\texttt{raw\_summary\_d28} & 28 & 14.99 & --- & 0.6505 & 0.7177 & 0.9088 & 0.9546 \\
+\texttt{phys\_handcrafted\_d6} & 6 & 3.47 & --- & 0.6745 & 0.6998 & 0.9315 & 0.9466 \\
+\texttt{random\_init\_d64} & 64 & 3.13 & --- & 0.4963 & 0.5948 & 0.7942 & 0.7037 \\
+\bottomrule
+\end{tabular}
+
+% === CARBON FOOTPRINT BREAKDOWN TABLE ===
+\begin{tabular}{lccccc}
+\toprule
+\textbf{Pipeline Stage} & \textbf{GPU-h} & \textbf{Mean GPU W} & \textbf{Facility kWh (PUE 1.08)} & $\textbf{kg CO}_2\textbf{e}$ \textbf{(LBNL)} & $\textbf{kg CO}_2\textbf{e}$ \textbf{(CAMX)} \\
+\midrule
+Contextual VQ-VAE Tokeniser (K=8192) \& Token Caching & 0.79 & 265 & 0.27 & 0.06 & 0.07 \\
+Continuous Contrastive SSL (D=2..64, Controls \& 3 Seeds) & 17.57 & 249 & 5.60 & 1.18 & 1.49 \\
+Tokenised Contrastive SSL (D=2..64, S1 Control \& 3 Seeds) & 13.30 & 260 & 4.39 & 0.92 & 1.17 \\
+Supervised Contrastive Reference (D=2..64 \& S1 Control) & 5.86 & 241 & 1.81 & 0.38 & 0.48 \\
+Event-Summary Autoencoders (Transformer \& MLP, D=2..64) & 7.54 & 250 & 2.41 & 0.51 & 0.64 \\
+Direct 3-Level Classifiers \& Low-Label Scratch Baselines & 3.93 & 257 & 1.29 & 0.27 & 0.34 \\
+Downstream Linear/MLP Probes \& Two-Stage LP-FT Curves & 1.19 & 185 & 0.30 & 0.06 & 0.08 \\
+Calibrated Kernel NPLM (56-Model Sweep, 10k Nulls, N_D Scaling \& Controls) & 6.97 & 275 & 2.42 & 0.51 & 0.64 \\
+\midrule
+\textbf{Total Single Reproduction} & \textbf{57.14} & \textbf{253} & \textbf{18.48} & \textbf{3.88} & \textbf{4.93} \\
+\bottomrule
+\end{tabular}

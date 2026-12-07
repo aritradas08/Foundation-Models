@@ -344,7 +344,7 @@ class EmbeddingExtractorSuite:
                 cdir = Path(f"/global/cfs/cdirs/m4958/usr/aritra08/cont_learn/supervised/results/d{d}/checkpoints")
                 with open(cdir / "scaler.pkl", "rb") as f:
                     sc = pickle.load(f)
-                enc = SetTransformerEncoder(latent_dim=d, norm_first=True, activation="gelu", use_out_norm=True).to(self.device)
+                enc = SetTransformerEncoder(in_dim=7, latent_dim=d, norm_first=True, activation="gelu", use_out_norm=True).to(self.device)
                 enc.load_state_dict(torch.load(cdir / "encoder_supervised_simclr.pt", map_location=self.device))
                 out[m] = extract_set_transformer(enc, feat7, mask, sc, self.device, max_t_cap=256)
             elif m.startswith("ae_mlp_d"):
@@ -368,7 +368,7 @@ class EmbeddingExtractorSuite:
             elif m.startswith("random_init_d"):
                 d = int(m.split("_d")[-1])
                 set_seed(1000 + d)
-                enc = SetTransformerEncoder(latent_dim=d, norm_first=True, activation="gelu", use_out_norm=True).to(self.device)
+                enc = SetTransformerEncoder(in_dim=7, latent_dim=d, norm_first=True, activation="gelu", use_out_norm=True).to(self.device)
                 out[m] = extract_set_transformer(enc, feat7, mask, self.base_sc["trk_scaler"], self.device, max_t_cap=128)
             else:
                 cdir = CKPT_BASE / m
@@ -376,7 +376,7 @@ class EmbeddingExtractorSuite:
                     d = int(m.split("_d")[-1])
                     with open(cdir / "scaler.pkl", "rb") as f:
                         sc = pickle.load(f)
-                    enc = SetTransformerEncoder(latent_dim=d, norm_first=True, activation="gelu", use_out_norm=True).to(self.device)
+                    enc = SetTransformerEncoder(in_dim=7, latent_dim=d, norm_first=True, activation="gelu", use_out_norm=True).to(self.device)
                     enc.load_state_dict(torch.load(cdir / "encoder.pt", map_location=self.device))
                     out[m] = extract_set_transformer(enc, feat7, mask, sc, self.device, max_t_cap=128)
         return out

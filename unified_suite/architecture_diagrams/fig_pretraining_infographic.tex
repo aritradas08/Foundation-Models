@@ -1,0 +1,113 @@
+% Fig. 3 (fig_pretraining_infographic.pdf): How each representation-learning paradigm actually trains.
+\documentclass[border=4pt]{standalone}
+\usepackage{fontspec}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,calc,shapes.geometric}
+\input{fm_pipeline_style}
+\begin{document}
+\begin{tikzpicture}[pipe]
+\def\stagew{2.56}
+\def\stageh{2.70}
+\def\lossw{3.16}
+\def\cA{3.95} \def\cB{7.40} \def\cC{10.85} \def\cO{14.85}
+\def\rA{0.0} \def\rB{-3.92} \def\rC{-7.84} \def\rD{-11.76}
+\def\bus{1.82}
+
+% Shaded background band around the pretraining-only objective column (discarded at inference)
+\fill[black!3.8, rounded corners=7pt] (\cO-1.80, \rA+1.86) rectangle (\cO+1.80, \rD-1.54);
+\node[font=\small\bfseries, text=black!78, align=center] at (\cO, \rA+1.58) {Training head \& loss};
+
+% Shared SM track input & bus
+\pipestage[0.96]{in}{0,{(\rB+\rC)/2}}{colneutral}{Reconstructed\\SM tracks}{\IconPerigeeTracks}{$1.50\text{M}$ SM ($T\le 128$)}
+\draw[line width=0.95pt, colneutral] (in.east) -- node[annot, text=black!78, above=1.5pt] {SM}
+  node[annot, text=black!78, below=1.5pt] {only} (\bus,{(\rB+\rC)/2});
+\draw[line width=0.95pt, colneutral, rounded corners=4pt] (\bus,\rA) -- (\bus,\rD);
+
+% ------------------------------------------------------------------------------
+% Row 1: Stage 1 Contextual VQ-VAE Track Tokeniser (K = 8192)
+% ------------------------------------------------------------------------------
+\node[rowlabel=colvq!90!black] at (\cA-1.28, \rA+1.58) {Contextual VQ-VAE track tokeniser (Stage 1)};
+\pipestagestack[0.95]{v1}{\cA,\rA}{colvq}{Track encoder}{\IconTrackEncoder}{$4$ layers, $6$-D rel.}
+\pipestagekept[0.95]{v2}{\cB,\rA}{colvq}{Codebook snap}{\IconVQCodebookSnap}{$K = 8192$, $\mathbf{z}_q \in \mathbb{R}^8$}
+\pipestagedisc[0.95]{v3}{\cC,\rA}{colvq}{Track decoder}{\IconTrackDecoder}{$4$ layers (discarded)}
+
+% Loss cell 1: Perigee VQ + MSE
+\node[stagedisc=colvq, minimum width=\lossw cm] (l1) at (\cO,\rA) {};
+\node[stagetitle, text width=\lossw cm-2mm, text=black!85] at ($(l1.north)+(0,-0.08)$) {\tikz[baseline=-0.6ex]\node[badge]{1};\ VQ $+$ MSE};
+\begin{scope}[shift={($(l1.center)+(0,-0.22)$)}, scale=1.0] \IconVQReconLoss \end{scope}
+\node[annot, anchor=south] at ($(l1.south)+(0,0.08)$) {$2\times (d_0, z_0) + 1.0\,\text{commit}$};
+
+\flowcount{\bus,\rA}{v1.west}{colvq}{}{}
+\flowcount{v1.east}{v2.west}{colvq}{$\mathbf{z}_e$}{}
+\flowcount{v2.east}{v3.west}{colvq}{$\mathbf{z}_q$}{}
+\flowcount{v3.east}{l1.west}{colvq}{$\hat{\mathbf{y}}_{ij}$}{}
+
+% ------------------------------------------------------------------------------
+% Row 2: Continuous Contrastive SSL (ssl_kinematic) & SupCon
+% ------------------------------------------------------------------------------
+\node[rowlabel=colssl!90!black] at (\cA-1.28, \rB+1.58) {Continuous contrastive: \texttt{ssl\_kinematic} ($2$ views) \& \texttt{supcon} (SM labels)};
+\pipestage[0.96]{k1}{\cA,\rB}{colssl}{Views or\\SM batch}{\IconKinematicViews}{$p \le 7\text{ TeV}$ (SSL) or $510$ SM}
+\pipestagestack[0.96]{k2}{\cB,\rB}{colssl}{Set Transformer}{\IconSetTransformer}{$8$ layers, $d = 64$}
+\pipestagekept[0.95]{k3}{\cC,\rB}{colssl}{Event embedding}{\IconEmbedSSL}{kept frozen $\mathbf{z} \in \mathbb{R}^D$}
+
+\flowcount{\bus,\rB}{k1.west}{colssl}{}{}
+\flowcount{k1.east}{k2.west}{colssl}{views /}{batch}
+\flowcount{k2.east}{k3.west}{colssl}{\texttt{[CLS]}}{}
+
+% ------------------------------------------------------------------------------
+% Row 3: Tokenised Contrastive SSL (ssl_tokens)
+% ------------------------------------------------------------------------------
+\node[rowlabel=colvq!90!black] at (\cA-1.28, \rC+1.58) {Tokenised contrastive SSL (\texttt{ssl\_tokens})};
+\pipestage[0.96]{t1}{\cA,\rC}{colvq}{Drop $+$ jitter\\$\to$ frozen VQ}{\IconTokenViews}{re-quantised per view}
+\pipestagestack[0.96]{t2}{\cB,\rC}{colvq}{Set Transformer}{\IconSetTransformer}{$8$ layers, $d = 64$}
+\pipestagekept[0.95]{t3}{\cC,\rC}{colvq}{Event embedding}{\IconEmbedTok}{kept frozen $\mathbf{z} \in \mathbb{R}^D$}
+
+\flowcount{\bus,\rC}{t1.west}{colvq}{}{}
+\flowcount{t1.east}{t2.west}{colvq}{$2$ views}{}
+\flowcount{t2.east}{t3.west}{colvq}{\texttt{[CLS]}}{}
+
+% Clean route for frozen VQ-VAE encoder + codebook from Row 1 (v2) into Row 3 (t1)
+\draw[flowdash=colvq!90!black, rounded corners=4pt]
+  (v2.south) -- (\cB, -1.70) -- node[pos=0.45, fill=white, inner sep=1.2pt, annot, text=colvq!90!black] {frozen encoder $+$ codebook}
+  (2.22, -1.70) -- (2.22, \rC+0.44) -- ($(t1.west)+(0,0.44)$);
+
+% Shared Contrastive Loss cell 2 spanning Rows 2 & 3
+\node[draw=colssl!75, rounded corners=5pt, line width=0.8pt, dash pattern=on 3.2pt off 2pt,
+      fill=white, minimum width=\lossw cm, minimum height=6.62cm, inner sep=0pt] (l2) at (\cO,{(\rB+\rC)/2}) {};
+\node[stagetitle, text width=\lossw cm-2mm, text=black!85] at ($(l2.north)+(0,-0.12)$)
+  {\tikz[baseline=-0.6ex]\node[badge]{2};\ Head $g(\mathbf{z})$ \&\\Hypersphere loss};
+\node[annot, align=center, text=black!75] at ($(l2.center)+(0,1.48)$) {$2$-layer MLP (hidden $64$)\\$g: \mathbb{R}^D \to S^{63}$};
+\draw[flowdash=black!55] ($(l2.center)+(0,1.12)$) -- ($(l2.center)+(0,0.75)$);
+\begin{scope}[shift={($(l2.center)+(0,-0.10)$)}, scale=1.20] \IconHypersphereInfoNCE \end{scope}
+\node[annot, align=center, text=black!68] at ($(l2.south)+(0,0.55)$) {InfoNCE ($2$ views, $\tau=0.5$)\\SupCon (SM class, $\tau=0.1$)\\($g$ discarded after training)};
+
+\draw[flowdash=colssl] (k3.east) -- node[annot, above=1pt, text=black!65] {$\mathbf{z}$} (l2.west |- k3.east);
+\draw[flowdash=colvq] (t3.east) -- node[annot, above=1pt, text=black!65] {$\mathbf{z}$} (l2.west |- t3.east);
+
+% ------------------------------------------------------------------------------
+% Row 4: Event-Summary Autoencoders (ae_transformer, ae_mlp)
+% ------------------------------------------------------------------------------
+\node[rowlabel=colae!90!black] at (\cA-1.28, \rD+1.58) {Event-summary autoencoders (\texttt{ae\_transformer}, \texttt{ae\_mlp})};
+\pipestage[0.96]{a1}{\cA,\rD}{colae}{Tracks or\\$28$-D moments}{\IconSummaryInput}{$T\le 128$ or $28$-D ($T\le 256$)}
+\pipestagestack[0.96]{a2}{\cB,\rD}{colae}{Set Transf.\ / MLP}{\IconEncoderTransfMLP}{$8$ layers or MLP}
+\pipestagekept[0.95]{a3}{\cC,\rD}{colae}{Event embedding}{\IconEmbedAE}{kept frozen $\mathbf{z} \in \mathbb{R}^D$}
+
+% Loss cell 3: MLP decoder + 28-D summary MSE
+\node[stagedisc=colae, minimum width=\lossw cm] (l3) at (\cO,\rD) {};
+\node[stagetitle, text width=\lossw cm-2mm, text=black!85] at ($(l3.north)+(0,-0.08)$) {\tikz[baseline=-0.6ex]\node[badge]{3};\ MLP \& MSE};
+\begin{scope}[shift={($(l3.center)+(0,-0.22)$)}, scale=1.0] \IconSummaryMSE \end{scope}
+\node[annot, anchor=south] at ($(l3.south)+(0,0.08)$) {$3$-layer decoder (discarded)};
+
+\flowcount{\bus,\rD}{a1.west}{colae}{}{}
+\flowcount{a1.east}{a2.west}{colae}{}{}
+\flowcount{a2.east}{a3.west}{colae}{}{}
+\draw[flowdash=colae] (a3.east) -- node[annot, above=1pt, text=black!65] {$\mathbf{z}$} (l3.west);
+
+% Non-overlapping bottom legend (left) & kept-column callout (under col C)
+\node[annot, anchor=west, text=black!72] at (-1.28, \rD-1.76)
+  {\tikz[baseline=-0.4ex]\draw[colssl, line width=1.2pt, fill=colssl!12, rounded corners=1.5pt] (0,0) rectangle (0.28,0.18);\ kept representation\hspace{4mm}%
+   \tikz[baseline=-0.4ex]\draw[black!55, line width=0.7pt, dash pattern=on 2pt off 1.3pt, fill=black!3, rounded corners=1.5pt] (0,0) rectangle (0.28,0.18);\ discarded training module};
+\node[annot, font=\scriptsize\bfseries, anchor=center, text=black!82] at (\cC+0.45, \rD-1.76)
+  {$\uparrow$ Frozen $\mathbf{z} \in \mathbb{R}^D$ $\to$ Downstream Probes \& NPLM};
+\end{tikzpicture}
+\end{document}

@@ -133,7 +133,7 @@ def run_extract_existing(device: torch.device):
         cdir = Path(f"/global/cfs/cdirs/m4958/usr/aritra08/cont_learn/supervised/results/d{d}/checkpoints")
         with open(cdir / "scaler.pkl", "rb") as f:
             scaler = pickle.load(f)
-        enc = SetTransformerEncoder(latent_dim=d, norm_first=True, activation="gelu", use_out_norm=True).to(device)
+        enc = SetTransformerEncoder(in_dim=7, latent_dim=d, norm_first=True, activation="gelu", use_out_norm=True).to(device)
         enc.load_state_dict(torch.load(cdir / "encoder_supervised_simclr.pt", map_location=device))
         z = extract_set_transformer_embeddings(enc, feat7_eval, mask_eval, scaler, device)
         save_embedding_npz(f"supcon_d{d}", z, eval_data)
@@ -149,7 +149,7 @@ def run_extract_existing(device: torch.device):
             continue
         with open(cdir / "scaler.pkl", "rb") as f:
             scaler = pickle.load(f)
-        enc = SetTransformerEncoder(latent_dim=d, norm_first=True, activation="gelu", use_out_norm=True).to(device)
+        enc = SetTransformerEncoder(in_dim=7, latent_dim=d, norm_first=True, activation="gelu", use_out_norm=True).to(device)
         enc.load_state_dict(torch.load(cdir / "encoder_ssl_simclr.pt", map_location=device))
         z = extract_set_transformer_embeddings(enc, feat7_eval, mask_eval, scaler, device)
         save_embedding_npz(f"ssl_legacy_d{d}", z, eval_data)
@@ -182,7 +182,7 @@ def run_extract_existing(device: torch.device):
         cdir = Path(f"/global/cfs/cdirs/m4958/usr/aritra08/autoencoders/transformer/results/{run_name}/checkpoints")
         with open(cdir / "scaler.pkl", "rb") as f:
             scaler = pickle.load(f)
-        enc = SetTransformerEncoder(latent_dim=d, norm_first=False, activation="relu", use_out_norm=False).to(device)
+        enc = SetTransformerEncoder(in_dim=7, latent_dim=d, norm_first=False, activation="relu", use_out_norm=False).to(device)
         enc.load_state_dict(torch.load(cdir / "encoder_ae_transformer.pt", map_location=device))
         z = extract_set_transformer_embeddings(enc, feat7_eval, mask_eval, scaler, device)
         save_embedding_npz(f"ae_transformer_postln_d{d}", z, eval_data)
@@ -195,7 +195,7 @@ def run_extract_existing(device: torch.device):
         if (EMBED_DIR / f"random_init_d{d}.npz").exists():
             continue
         set_seed(1000 + d)
-        enc = SetTransformerEncoder(latent_dim=d, norm_first=True, activation="gelu", use_out_norm=True).to(device)
+        enc = SetTransformerEncoder(in_dim=7, latent_dim=d, norm_first=True, activation="gelu", use_out_norm=True).to(device)
         z = extract_set_transformer_embeddings(enc, feat7_eval, mask_eval, ref_scaler, device)
         save_embedding_npz(f"random_init_d{d}", z, eval_data)
 
@@ -279,7 +279,7 @@ def train_ssl_kinematic(latent_dim: int, drop_prob: float = 0.0, epochs: int = 2
     mean_t = torch.from_numpy(scaler.mean_.astype(np.float32)).to(device)
     scale_t = torch.from_numpy(scaler.scale_.astype(np.float32)).to(device)
 
-    encoder = SetTransformerEncoder(latent_dim=latent_dim, norm_first=True, activation="gelu", use_out_norm=True).to(device)
+    encoder = SetTransformerEncoder(in_dim=7, latent_dim=latent_dim, norm_first=True, activation="gelu", use_out_norm=True).to(device)
     proj_head = ProjectionHead(in_dim=latent_dim, hidden_dim=64, out_dim=latent_dim).to(device)
     params = list(encoder.parameters()) + list(proj_head.parameters())
     optimizer = torch.optim.AdamW(params, lr=1e-3, weight_decay=1e-6)
@@ -376,7 +376,7 @@ def train_ae_transformer(latent_dim: int, epochs: int = 30, batch_size: int = 51
     with open(save_dir / "target_scaler.pkl", "wb") as f:
         pickle.dump(tgt_scaler, f)
 
-    encoder = SetTransformerEncoder(latent_dim=latent_dim, norm_first=True, activation="gelu", use_out_norm=True).to(device)
+    encoder = SetTransformerEncoder(in_dim=7, latent_dim=latent_dim, norm_first=True, activation="gelu", use_out_norm=True).to(device)
     decoder = AEDecoder(latent_dim=latent_dim, out_dim=28).to(device)
     params = list(encoder.parameters()) + list(decoder.parameters())
     optimizer = torch.optim.AdamW(params, lr=1e-3, weight_decay=1e-6)
@@ -601,7 +601,7 @@ def train_supervised_e2e(latent_dim: int = 64, epochs: int = 20, batch_size: int
     feat7_pre[~mask_pre] = 0.0
     feat7_s = feat7_pre
 
-    encoder = SetTransformerEncoder(latent_dim=latent_dim, norm_first=True, activation="gelu", use_out_norm=True).to(device)
+    encoder = SetTransformerEncoder(in_dim=7, latent_dim=latent_dim, norm_first=True, activation="gelu", use_out_norm=True).to(device)
     head = nn.Linear(latent_dim, 3).to(device)
     params = list(encoder.parameters()) + list(head.parameters())
     optimizer = torch.optim.AdamW(params, lr=1e-3, weight_decay=1e-5)

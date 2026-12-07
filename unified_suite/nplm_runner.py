@@ -7,6 +7,7 @@ supporting both:
   - sample_mode="additive" (N_B bkg + N_S sig, reporting both raw t_ext and rate-subtracted t_ext - t_rate)
 """
 import argparse
+import math
 import json
 import os
 import time
@@ -92,7 +93,7 @@ def train_kernel_lbfgs(
 ) -> tuple[torch.Tensor, dict]:
     """
     Exact second-order Newton-Raphson optimizer in float64 on GPU with backtracking line search.
-    Because the kernel NPLM objective is strictly convex in w in R^M (M = 316),
+    Because the kernel NPLM objective is strictly convex in w in R^M (M = ceil(sqrt(N_R)) by default),
     inverting the exact M x M Hessian converges quadratically to grad_inf < 1e-8 in 3-5 iterations (~30ms/toy).
     """
     device = phi_ref.device
@@ -256,6 +257,7 @@ def run_single_model_nplm(
     device: torch.device = torch.device("cuda"),
     seed: int = 42,
     cached_null: tuple[np.ndarray, dict] | None = None,
+    m_centers: int | None = None,
 ):
     sig_name = SIGNAL_NAMES[signal_label]
     out_subdir = NPLM_OUT_DIR / f"{sample_mode}_{sig_name}" / model_name
@@ -283,7 +285,14 @@ def run_single_model_nplm(
     bkg_pool_scaled = scaler.transform(z_bkg[idx_pool]).astype(np.float32)
     sig_pool_scaled = scaler.transform(z_sig).astype(np.float32)
 
-    n_centers = int(np.sqrt(n_b))
+    # v4: M = ceil(sqrt(N_R)) (was int(sqrt(N_B)) = 316); m_centers overrides.
+    if m_centers is None:
+        r = math.isqrt(int(n_r))
+        n_centers = r if r * r == int(n_r) else r + 1
+        m_rule = "ceil(sqrt(N_R))"
+    else:
+        n_centers = int(m_centers)
+        m_rule = "override"
     centers, sigma = choose_centers_and_sigma(ref_scaled, n_centers, 0.90, rng, device)
 
     dtype = torch.float64
@@ -342,6 +351,8 @@ def run_single_model_nplm(
         "n_r": int(n_r),
         "n_b": int(n_b),
         "m_kernels": int(n_centers),
+        "m_centers": int(n_centers),
+        "m_centers_rule": m_rule,
         "sigma": float(sigma),
         "null_t": t_null.tolist(),
         "null_chi2_gof": gof,
@@ -420,6 +431,7 @@ def main():
     parser.add_argument("--n-null-toys", type=int, default=180)
     parser.add_argument("--n-signal-toys", type=int, default=60)
     parser.add_argument("--gpu", type=int, default=0)
+    parser.add_argument("--m-centers", type=int, default=None, help="Nystrom centres (default ceil(sqrt(N_R)))")
     args = parser.parse_args()
 
     device = torch.device(f"cuda:{args.gpu}" if torch.cuda.is_available() else "cpu")
@@ -439,6 +451,7 @@ def main():
                 sample_mode=args.sample_mode,
                 device=device,
                 cached_null=cached_null,
+                m_centers=args.m_centers,
             )
 
 

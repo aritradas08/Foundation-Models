@@ -1,0 +1,89 @@
+% Shared TikZ style for the Foundation-Models architecture & NPLM diagrams,
+% following the ML-Tracking-Review visual grammar (Latin Modern via fontspec,
+% clean rounded stage cards with pure geometric/physics mini-sketches, and subtle bottom annotations).
+\usepackage{amsmath,amssymb}
+\hyphenpenalty=10000 \exhyphenpenalty=10000
+
+% Paradigm colours matching the paper's result plots (Okabe-Ito)
+\definecolor{colvq}{HTML}{D97706}       % VQ-VAE / Tokenised SSL (warm amber)
+\definecolor{colssl}{HTML}{009E73}      % Continuous Kinematic SSL (bluish green)
+\definecolor{colsup}{HTML}{0072B2}      % Supervised / Reference (deep blue)
+\definecolor{colae}{HTML}{7570B3}       % Summary Autoencoder (purple)
+\definecolor{colbsm}{HTML}{D55E00}      % Displaced BSM / Signal (vermilion)
+\definecolor{colneutral}{HTML}{5C6470}  % Shared / Neutral dark slate
+\definecolor{colfaded}{HTML}{9AA0A8}    % Discarded / Training-only frame
+
+% Particle / track identity colours inside mini-sketches (matching ML-Tracking-Review)
+\definecolor{tA}{HTML}{E69F00}
+\definecolor{tB}{HTML}{33BBEE}
+\definecolor{tC}{HTML}{8C5A2B}
+\definecolor{tLLP}{HTML}{D55E00}
+\definecolor{bg}{HTML}{B4B9C1}
+
+% Default card geometry (cm)
+\def\stagew{2.50}
+\def\stageh{2.85}
+\def\titleband{0.90}
+\def\stagetint{4}
+
+\tikzset{
+  pipe/.style={>=Latex, font=\small},
+  stage/.style={/utils/exec={\colorlet{stagecol}{#1}}, draw=stagecol, rounded corners=5pt, line width=0.8pt,
+                fill=stagecol!\stagetint, minimum width=\stagew cm, minimum height=\stageh cm, inner sep=0pt},
+  stagekept/.style={/utils/exec={\colorlet{stagecol}{#1}}, draw=stagecol, rounded corners=5pt, line width=1.25pt,
+                    fill=stagecol!9, minimum width=\stagew cm, minimum height=\stageh cm, inner sep=0pt},
+  stagedisc/.style={/utils/exec={\colorlet{stagecol}{#1}}, draw=stagecol!75, rounded corners=5pt, line width=0.75pt,
+                    dash pattern=on 3.2pt off 2pt, fill=black!2, minimum width=\stagew cm, minimum height=\stageh cm, inner sep=0pt},
+  stagetitle/.style={font=\small, text width=\stagew cm-1.6mm, align=center, minimum height=\titleband cm,
+                     anchor=north, inner sep=0pt, text=black!90},
+  annot/.style={font=\scriptsize, text=black!62, inner sep=0.5pt},
+  flow/.style={-{Latex[length=2.1mm, width=1.8mm]}, line width=0.95pt, draw=#1},
+  flowdash/.style={-{Latex[length=2.0mm, width=1.7mm]}, line width=0.8pt, dash pattern=on 2.5pt off 1.8pt, draw=#1},
+  rowlabel/.style={font=\small\bfseries, text=#1, anchor=south west, inner sep=0pt},
+  badge/.style={circle, fill=black!75, text=white, font=\scriptsize\bfseries, inner sep=0pt, minimum size=3.7mm},
+  link/.style={black!48, line width=0.65pt, dash pattern=on 2.2pt off 1.6pt, -{Latex[length=1.6mm, width=1.5mm]}},
+}
+
+% Standard stage card: \pipestage[icon scale]{name}{x,y}{colour}{title}{icon}{bottom annotation}
+\newcommand{\pipestage}[7][1]{%
+  \node[stage=#4] (#2) at (#3) {};
+  \node[stagetitle] at ($(#2.north)+(0,-0.08)$) {#5};
+  \begin{scope}[shift={($(#2.center)+(0,-0.22)$)}, scale=#1] #6 \end{scope}
+  \node[annot, anchor=south] at ($(#2.south)+(0,0.08)$) {#7};
+}
+
+% Highlighted kept-representation card (thicker border + slightly richer tint)
+\newcommand{\pipestagekept}[7][1]{%
+  \node[stagekept=#4] (#2) at (#3) {};
+  \node[stagetitle, font=\small\bfseries, text=#4!85!black] at ($(#2.north)+(0,-0.08)$) {#5};
+  \begin{scope}[shift={($(#2.center)+(0,-0.22)$)}, scale=#1] #6 \end{scope}
+  \node[annot, anchor=south, text=#4!80!black] at ($(#2.south)+(0,0.08)$) {#7};
+}
+
+% Training-only / discarded stage card (dashed border)
+\newcommand{\pipestagedisc}[7][1]{%
+  \node[stagedisc=#4] (#2) at (#3) {};
+  \node[stagetitle, text=black!75] at ($(#2.north)+(0,-0.08)$) {#5};
+  \begin{scope}[shift={($(#2.center)+(0,-0.22)$)}, scale=#1] #6 \end{scope}
+  \node[annot, anchor=south, text=black!58] at ($(#2.south)+(0,0.08)$) {#7};
+}
+
+% Stacked multi-layer card (e.g. 8-layer Set Transformer)
+\newcommand{\pipestagestack}[7][1]{%
+  \foreach \o in {0.16,0.08} \node[stage=#4, fill=white] at ($(#3)+(\o,\o)$) {};
+  \node[stage=#4, fill=white] (#2) at (#3) {};
+  \fill[#4!\stagetint, rounded corners=5pt] (#2.south west) rectangle (#2.north east);
+  \draw[#4, rounded corners=5pt, line width=0.8pt] (#2.south west) rectangle (#2.north east);
+  \node[stagetitle] at ($(#2.north)+(0,-0.08)$) {#5};
+  \begin{scope}[shift={($(#2.center)+(0,-0.22)$)}, scale=#1] #6 \end{scope}
+  \node[annot, anchor=south] at ($(#2.south)+(0,0.08)$) {#7};
+}
+
+\newcommand{\flowcount}[5]{%
+  \draw[flow=#3] (#1) -- node[pos=0.46, annot, text=black!75, above=1.5pt] {#4}
+                        node[pos=0.46, annot, text=black!75, below=1.5pt] {#5} (#2);
+}
+
+\newcommand{\legenddot}[1]{\tikz[baseline=-0.55ex]\fill[#1] (0,0) circle (0.065);}
+
+\input{fm_icons}

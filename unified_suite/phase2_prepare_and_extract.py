@@ -451,7 +451,7 @@ def run_all_extractions(device: torch.device, force: bool = False):
         cdir = Path(f"/global/cfs/cdirs/m4958/usr/aritra08/cont_learn/supervised/results/d{d}/checkpoints")
         with open(cdir / "scaler.pkl", "rb") as f:
             sc = pickle.load(f)
-        enc = SetTransformerEncoder(latent_dim=d, norm_first=True, activation="gelu", use_out_norm=True).to(device)
+        enc = SetTransformerEncoder(in_dim=7, latent_dim=d, norm_first=True, activation="gelu", use_out_norm=True).to(device)
         enc.load_state_dict(torch.load(cdir / "encoder_supervised_simclr.pt", map_location=device))
         z = extract_set_transformer(enc, feat7_eval, mask_eval, sc, device, max_t_cap=256)
         manifest.append(save_v2_npz(f"supcon_d{d}", z, eval_data, {"family": "supcon", "max_t": 256, "source": str(cdir)}))
@@ -465,7 +465,7 @@ def run_all_extractions(device: torch.device, force: bool = False):
     for d, cdir in ssl_paths.items():
         with open(cdir / "scaler.pkl", "rb") as f:
             sc = pickle.load(f)
-        enc = SetTransformerEncoder(latent_dim=d, norm_first=True, activation="gelu", use_out_norm=True).to(device)
+        enc = SetTransformerEncoder(in_dim=7, latent_dim=d, norm_first=True, activation="gelu", use_out_norm=True).to(device)
         enc.load_state_dict(torch.load(cdir / "encoder_ssl_simclr.pt", map_location=device))
         z = extract_set_transformer(enc, feat7_eval, mask_eval, sc, device, max_t_cap=256)
         manifest.append(save_v2_npz(f"ssl_legacy_d{d}", z, eval_data, {"family": "ssl_legacy", "max_t": 256, "source": str(cdir)}))
@@ -495,7 +495,7 @@ def run_all_extractions(device: torch.device, force: bool = False):
         cdir = Path(f"/global/cfs/cdirs/m4958/usr/aritra08/autoencoders/transformer/results/{rname}/checkpoints")
         with open(cdir / "scaler.pkl", "rb") as f:
             sc = pickle.load(f)
-        enc = SetTransformerEncoder(latent_dim=d, norm_first=False, activation="relu", use_out_norm=False).to(device)
+        enc = SetTransformerEncoder(in_dim=7, latent_dim=d, norm_first=False, activation="relu", use_out_norm=False).to(device)
         enc.load_state_dict(torch.load(cdir / "encoder_ae_transformer.pt", map_location=device))
         z = extract_set_transformer(enc, feat7_eval, mask_eval, sc, device, max_t_cap=256)
         manifest.append(save_v2_npz(f"ae_transformer_postln_d{d}", z, eval_data, {"family": "ae_transformer_postln", "max_t": 256, "source": str(cdir)}))
@@ -503,7 +503,7 @@ def run_all_extractions(device: torch.device, force: bool = False):
     # 5. Random Init Baselines (max_t=128 matching unified SetTransformers)
     for d in [8, 32, 64]:
         set_seed(1000 + d)
-        enc = SetTransformerEncoder(latent_dim=d, norm_first=True, activation="gelu", use_out_norm=True).to(device)
+        enc = SetTransformerEncoder(in_dim=7, latent_dim=d, norm_first=True, activation="gelu", use_out_norm=True).to(device)
         z = extract_set_transformer(enc, feat7_eval, mask_eval, trk_scaler_pre, device, max_t_cap=128)
         manifest.append(save_v2_npz(f"random_init_d{d}", z, eval_data, {"family": "random_init", "max_t": 128}))
 
@@ -518,7 +518,7 @@ def run_all_extractions(device: torch.device, force: bool = False):
         d = int(mname.split("_d")[-1])
         with open(cdir / "scaler.pkl", "rb") as f:
             sc = pickle.load(f)
-        enc = SetTransformerEncoder(latent_dim=d, norm_first=True, activation="gelu", use_out_norm=True).to(device)
+        enc = SetTransformerEncoder(in_dim=7, latent_dim=d, norm_first=True, activation="gelu", use_out_norm=True).to(device)
         enc.load_state_dict(torch.load(cdir / "encoder.pt", map_location=device))
         z = extract_set_transformer(enc, feat7_eval, mask_eval, sc, device, max_t_cap=128)
         extra = None

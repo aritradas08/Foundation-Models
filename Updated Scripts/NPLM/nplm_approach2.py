@@ -77,7 +77,11 @@ def sample_null(z_bkg, idx_pool, n_bkg, rng):
 
 
 def sample_signal(z_bkg, idx_pool, z_sig, n_bkg, n_sig, rng):
-    idx_b = rng.choice(idx_pool, size=n_bkg, replace=False)
+    """Fixed-N_D replacement sampling: (n_bkg - n_sig) SM + n_sig BSM = n_bkg total events."""
+    n_sm_keep = n_bkg - n_sig
+    if n_sm_keep < 0:
+        raise ValueError(f"n_sig ({n_sig}) cannot exceed n_bkg ({n_bkg})")
+    idx_b = rng.choice(idx_pool, size=n_sm_keep, replace=False)
     idx_s = rng.choice(len(z_sig), size=n_sig, replace=(n_sig > len(z_sig)))
     return np.concatenate([z_bkg[idx_b], z_sig[idx_s]], axis=0)
 

@@ -701,7 +701,7 @@ def run_resumable_continuous_ssl(
         mean_t = torch.from_numpy(scaler.mean_.astype(np.float32)).to(device)
         scale_t = torch.from_numpy(scaler.scale_.astype(np.float32)).to(device)
 
-        encoder = SetTransformerEncoder(latent_dim=64, norm_first=True, activation="gelu", use_out_norm=True).to(device)
+        encoder = SetTransformerEncoder(in_dim=7, latent_dim=64, norm_first=True, activation="gelu", use_out_norm=True).to(device)
         proj_head = ProjectionHead(in_dim=64, hidden_dim=64, out_dim=64).to(device)
         params = list(encoder.parameters()) + list(proj_head.parameters())
         optimizer = torch.optim.AdamW(params, lr=1e-3, weight_decay=1e-6)
@@ -998,7 +998,7 @@ def step_finetune_curves(family: str, device: torch.device):
         x_all = ((feat7_sm - mean) / scale).astype(np.float32)
         x_all[~mask_sm] = 0.0
         del feat7_sm
-        make_enc = lambda: SetTransformerEncoder(latent_dim=64, norm_first=True, activation="gelu", use_out_norm=True)
+        make_enc = lambda: SetTransformerEncoder(in_dim=7, latent_dim=64, norm_first=True, activation="gelu", use_out_norm=True)
     elif family == "ssl_tokens":
         from pretrain_ssl_contrastive_tokens import TokenSetTransformerEncoder
         ckpt_dir = CKPT_V2_DIR / "ssl_tokens_d64"
