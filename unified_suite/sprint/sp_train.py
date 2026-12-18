@@ -23,7 +23,7 @@ import argparse, copy, json, math, os, time
 import numpy as np, torch, torch.nn as nn, torch.nn.functional as F
 from sp_common import CACHE, CKPT, EMB, MAX_T, load_all_eval, save_embedding
 
-SELECT_ON_VAL = {"mtp", "mtp_nll", "mtp_mdn", "nllhist", "hist", "compat", "eflow", "nlleflow", "fact", "fact2", "fact2m", "facths", "fact3m", "fact3w", "fact3z", "msd", "msdw", "msdwn"}
+SELECT_ON_VAL = {"mtp", "mtp_nll", "mtp_mdn", "nllhist", "hist", "compat", "eflow", "nlleflow", "fact", "fact2", "fact2m", "facths", "fact3m", "fact3w", "fact3z", "msd", "msdw", "msdwn", "msda"}
 HIST_Q = [.005, .01, .025, .05, .1, .2, .3, .4, .5, .6, .7, .8, .9, .95, .975, .99, .995]
 
 
@@ -111,9 +111,9 @@ class Task(nn.Module):
                 self.mheads = nn.ModuleList([mlp(self.W - 1, 64, self.M) for _ in range(6)])
         elif name == "compat":
             self.head = mlp(D + 6, 128, 1)
-        elif name in ("msd", "msdw", "msdwn"):
+        elif name in ("msd", "msdw", "msdwn", "msda"):
             c = torch.tensor(chw if chw else [1.0] * 6); self.register_buffer("chw", c / c.mean()); self.wpow = wpow; self.vis = vis
-            if name == "msdwn":  # msdw plus the size of the set: z also predicts the log track count of the whole event
+            if name in ("msdwn", "msda"):  # msdw plus the size of the set: z also predicts the log track count of the whole event
                 self.nhead = mlp(D, 64, 1)
             self.fe = nn.Linear(1, 16)
             self.head = nn.Sequential(nn.Linear(6 + 32 + D, 256), nn.GELU(), nn.Linear(256, 256), nn.GELU(), nn.Linear(256, 256), nn.GELU(), nn.Linear(256, 6))
@@ -217,8 +217,10 @@ class Task(nn.Module):
             neg = self.head(torch.cat([z.roll(1, 0)[:, None].expand(B, Q, -1), q], -1)).squeeze(-1)
             l = F.binary_cross_entropy_with_logits(pos, torch.ones_like(pos), reduction="none") + F.binary_cross_entropy_with_logits(neg, torch.zeros_like(neg), reduction="none")
             return (l * qm).sum() / (2 * qm.sum().clamp(min=1.0)), z
-        if n in ("msd", "msdw", "msdwn"):
+        if n in ("msd", "msdw", "msdwn", "msda"):
             vis, hid = subset(m, self.vis[0], self.vis[1], gen)
+            if n == "msda":  # diffusion autoencoder: the encoder sees every track and the decoder regenerates tracks of the whole event
+                vis, hid = m, m
             z = self.encode(xs, vis)
             bi = torch.arange(B, device=dev)[:, None].expand(B, T)[hid]; x1 = tgt[hid]; Nh = x1.shape[0]
             if Nh == 0:
@@ -235,6 +237,9 @@ class Task(nn.Module):
                     nt = (torch.log1p(m.sum(1).float()) - 4.0) / 0.6
                     return (se * w).mean() + ((self.nhead(z).squeeze(-1) - nt) ** 2).mean(), z
                 return (se * w).mean(), z
+            if n == "msda":  # no pT weighting, so the decoder learns the track distribution itself; plus the set size
+                nt = (torch.log1p(m.sum(1).float()) - 4.0) / 0.6
+                return se.mean() + ((self.nhead(z).squeeze(-1) - nt) ** 2).mean(), z
             return se.mean(), z
         if n == "cst2":
             a, _ = subset(m, 0.5, 0.5, gen); b = m & ~a
