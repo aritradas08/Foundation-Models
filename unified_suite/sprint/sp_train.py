@@ -87,6 +87,16 @@ def subset(m, lo, hi, gen):
     return vis, m & ~vis
 
 
+def sigreg(z, gen, M=256):
+    """LeJEPA SIGReg (Balestriero & LeCun 2025): Epps-Pulley test of each random 1D projection against N(0,1),
+    trapezoid rule on 17 knots over [-5, 5], weight exp(-t^2/2); averaged over M random unit directions."""
+    N, D = z.shape; A = torch.randn(D, M, device=z.device, generator=gen); A = A / A.norm(dim=0, keepdim=True)
+    x = z.float() @ A; t = torch.linspace(-5, 5, 17, device=z.device)
+    xt = x[..., None] * t; cr, ci = torch.cos(xt).mean(0), torch.sin(xt).mean(0)
+    err = (cr - torch.exp(-t ** 2 / 2)) ** 2 + ci ** 2
+    return N * torch.trapz(err * torch.exp(-t ** 2 / 2), t, dim=-1).mean()
+
+
 def nt_xent(a, b, T):
     z = F.normalize(torch.cat([a, b]), dim=1); B = a.shape[0]
     s = z @ z.T / T
@@ -134,6 +144,8 @@ class Task(nn.Module):
             dl = nn.TransformerEncoderLayer(d_model=128, nhead=8, dim_feedforward=512, dropout=0.0, activation="gelu", batch_first=True, norm_first=True)
             self.dec = nn.TransformerEncoder(dl, num_layers=4, enable_nested_tensor=False); self.dout = nn.Linear(128, 6)
             self.lead = nn.Parameter(torch.zeros(128))  # msajh: marks the pass that regenerates only the 8 leading-pT tracks
+        elif name == "lejepa":  # no predictor, no teacher: invariance across views + SIGReg on the embedding itself
+            self.lam = 0.05
         elif name == "cst2":
             self.head = nn.Sequential(nn.Linear(D, 64), nn.GELU(), nn.Linear(64, 64))
         elif name in ("jepa", "jepa2"):
@@ -284,6 +296,20 @@ class Task(nn.Module):
                 se = se + jl(m & (torch.arange(T, device=dev)[None] < 8), True)
             nt = (torch.log1p(m.sum(1).float()) - 4.0) / 0.6
             return se + ((self.nhead(z).squeeze(-1) - nt) ** 2).mean(), z
+        if n == "lejepa":
+            # views: the original event + 3 augmented copies (drop 10% of tracks, Gaussian smear of 0.05 standardised units,
+            # z-flip of dz0 and eta with probability 1/2). Loss (1-lam) * mean squared distance of each view to the mean view + lam * SIGReg
+            zs = [self.encode(xs, m)]
+            for _ in range(3):
+                keep = m & (rnd((B, T), dev, gen) > 0.10); keep = torch.where(keep.any(1, keepdim=True), keep, m)
+                xa = xs + 0.05 * torch.randn(xs.shape, device=dev, generator=gen)
+                fl = (rnd((B, 1), dev, gen) < 0.5).float() * -2 + 1; sgn = torch.ones(6, device=dev); xa = xa.clone()
+                xa[..., 1] = xa[..., 1] * fl; xa[..., 3] = xa[..., 3] * fl
+                zs.append(self.encode(xa * keep[..., None], keep))
+            Z = torch.stack(zs); mu = Z.mean(0)
+            inv = ((Z - mu) ** 2).sum(-1).mean()
+            sr = sum(sigreg(v, gen) for v in zs) / len(zs)
+            return (1 - self.lam) * inv + self.lam * sr, zs[0]
         if n == "cst2":
             a, _ = subset(m, 0.5, 0.5, gen); b = m & ~a
             b = torch.where(b.any(1, keepdim=True), b, a)  # one-track events: both views are that track
