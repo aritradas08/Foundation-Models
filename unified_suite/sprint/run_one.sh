@@ -17,7 +17,7 @@ case "$1" in
   trainm) $PY -u sp_train.py --task $2 --dim $3 --readout $4 --seed $5 --epochs $6 --suffix "$7" || exit 1; T=${2}_${4}_d${3}_s${5}${7}; $PY -u sp_score.py --emb $T || exit 1; $PY -u sp_minp.py --emb $T || exit 1 ;;
   trainm2) $PY -u sp_train.py --task $2 --dim $3 --readout $4 --seed $5 --epochs $6 --suffix "$7" || exit 1; T=${2}_${4}_d${3}_s${5}${7}; $PY -u sp_minp.py --emb $T --group 2 --out-suffix _g2 || exit 1 ;;
   trainm3) $PY -u sp_train.py --task $2 --dim $3 --readout $4 --seed $5 --epochs $6 --suffix "$7" || exit 1; T=${2}_${4}_d${3}_s${5}${7}; $PY -u sp_minp.py --emb $T --group 3 --out-suffix _g3 || exit 1 ;;
-  trainx) T=${2}_${4}_d${3}_s${5}${7}; $PY -u sp_train.py --task $2 --dim $3 --readout $4 --seed $5 --epochs $6 --suffix "$7" ${@:8} || exit 1; $PY -u sp_minp.py --emb $T --group 1 --out-suffix _g1 || exit 1 ;;
+  trainx) T=${2}_${4}_d${3}_s${5}${7}; $PY -u sp_train.py --task $2 --dim $3 --readout $4 --seed $5 --epochs $6 --suffix "$7" ${@:8} || exit 1; if [ $3 -gt 8 ]; then $PY -u sp_minp.py --emb $T --group 1 --joint-only --out-suffix _gj || exit 1; else $PY -u sp_minp.py --emb $T --group 1 --out-suffix _g1 || exit 1; fi ;;
   clf) $PY -u sp_clf.py --shard $2 || exit 1 ;;
   *) echo "unknown $1"; exit 2 ;;
 esac
