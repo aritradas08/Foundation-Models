@@ -23,7 +23,7 @@ import argparse, copy, json, math, os, time
 import numpy as np, torch, torch.nn as nn, torch.nn.functional as F
 from sp_common import CACHE, CKPT, EMB, MAX_T, load_all_eval, save_embedding
 
-SELECT_ON_VAL = {"mstok", "msaj", "msajh", "msajd", "mtp", "mtp_nll", "mtp_mdn", "nllhist", "hist", "compat", "eflow", "nlleflow", "fact", "fact2", "fact2m", "facths", "fact3m", "fact3w", "fact3z", "msd", "msdw", "msdwn", "msda"}
+SELECT_ON_VAL = {"mstok", "msaj", "msajh", "msajd", "msajhd", "mtp", "mtp_nll", "mtp_mdn", "nllhist", "hist", "compat", "eflow", "nlleflow", "fact", "fact2", "fact2m", "facths", "fact3m", "fact3w", "fact3z", "msd", "msdw", "msdwn", "msda"}
 HIST_Q = [.005, .01, .025, .05, .1, .2, .3, .4, .5, .6, .7, .8, .9, .95, .975, .99, .995]
 
 
@@ -137,13 +137,15 @@ class Task(nn.Module):
             self.fe = nn.Linear(1, 16)
             self.head = nn.Sequential(nn.Linear(6 + 32 + D, 256), nn.GELU(), nn.Linear(256, 256), nn.GELU(), nn.Linear(256, 256), nn.GELU(), nn.Linear(256, 6))
             self.zin = nn.Sequential(nn.Linear(D, 256), nn.GELU(), nn.Linear(256, 6 + 32 + D))  # FiLM-like additive conditioning on the decoder input
-        elif name in ("msaj", "msajh", "msajd"):  # joint set autoencoder: a transformer decoder sees the whole noisy track set at once (one flow time per event)
+        elif name in ("msaj", "msajh", "msajd", "msajhd"):  # joint set autoencoder: a transformer decoder sees the whole noisy track set at once (one flow time per event)
             c = torch.tensor(chw if chw else [1.0] * 6); self.register_buffer("chw", c / c.mean())
             self.nhead = mlp(D, 64, 1)
             self.din = nn.Linear(6 + 32, 128); self.dz = nn.Sequential(nn.Linear(D, 256), nn.GELU(), nn.Linear(256, 128))
             dl = nn.TransformerEncoderLayer(d_model=128, nhead=8, dim_feedforward=512, dropout=0.0, activation="gelu", batch_first=True, norm_first=True)
             self.dec = nn.TransformerEncoder(dl, num_layers=4, enable_nested_tensor=False); self.dout = nn.Linear(128, 6)
             self.lead = nn.Parameter(torch.zeros(128))  # msajh: marks the pass that regenerates only the 8 leading-pT tracks
+            if name == "msajhd":
+                self.disp = nn.Parameter(torch.zeros(128))  # msajhd: marks the pass over the 8 largest-|d0| tracks
         elif name == "mstok":  # autoregressive token decoder: z -> 4 prefix vectors, then a causal transformer predicts the VQ codes of the event's tracks in pT order and an end token
             self.cur = None; V = 8193
             self.pre = nn.Linear(D, 4 * 256); self.temb = nn.Embedding(V, 256); self.pemb = nn.Parameter(torch.zeros(4 + 129, 256))
@@ -166,7 +168,7 @@ class Task(nn.Module):
     def jvel(self, xt, tt, z, m, lead=False):  # msaj velocity field over a whole set: xt (B,T,6), tt (B,1), z (B,D), m (B,T)
         fr = torch.exp(torch.arange(8, device=xt.device).float() * 0.7)[None] * tt
         temb = torch.cat([torch.sin(fr), torch.cos(fr), torch.sin(2 * fr), torch.cos(2 * fr)], -1)
-        h = self.din(torch.cat([xt, temb[:, None].expand(-1, xt.shape[1], -1)], -1)) + self.dz(z)[:, None] + (self.lead if lead else 0.0)
+        h = self.din(torch.cat([xt, temb[:, None].expand(-1, xt.shape[1], -1)], -1)) + self.dz(z)[:, None] + (lead if torch.is_tensor(lead) else (self.lead if lead else 0.0))
         with torch.amp.autocast("cuda", dtype=torch.bfloat16):
             h = self.dec(h, src_key_padding_mask=~m)
         return torch.nan_to_num(self.dout(h.float()))
@@ -289,7 +291,7 @@ class Task(nn.Module):
                 nt = (torch.log1p(m.sum(1).float()) - 4.0) / 0.6
                 return se.mean() + ((self.nhead(z).squeeze(-1) - nt) ** 2).mean(), z
             return se.mean(), z
-        if n in ("msaj", "msajh", "msajd"):
+        if n in ("msaj", "msajh", "msajd", "msajhd"):
             z = self.encode(xs, m)
             def jl(mm, lead):  # joint flow-matching loss over the tracks in mask mm (one flow time per event)
                 x0 = torch.randn(tgt.shape, device=dev, generator=gen); tt = rnd((B, 1), dev, gen)
@@ -297,14 +299,14 @@ class Task(nn.Module):
                 se = ((self.jvel(xt, tt, z, mm, lead) - (tgt - x0)) ** 2 * self.chw).mean(-1)
                 return (se * mm.float()).sum() / mm.float().sum().clamp(min=1.0)
             se = jl(m, False)
-            if n == "msajh":  # tracks are stored in descending pT: the 8 leading tracks form a second, smaller set to regenerate
+            if n in ("msajh", "msajhd"):  # tracks are stored in descending pT: the 8 leading tracks form a second, smaller set to regenerate
                 se = se + jl(m & (torch.arange(T, device=dev)[None] < 8), True)
-            if n == "msajd":  # the 8 tracks with the largest |d0| (symlog d0 in physical units) form the second set
+            if n in ("msajd", "msajhd"):  # the 8 tracks with the largest |d0| (symlog d0 in physical units) form the second set
                 ad = torch.where(m, (tgt[..., 0] * self.t_sd[0] + self.t_mu[0]).abs(), torch.full_like(tgt[..., 0], -1.0))
                 kk = min(8, T); top = ad.topk(kk, dim=1).indices; md = torch.zeros_like(m); md.scatter_(1, top, True)
-                se = se + jl(m & md, True)
+                se = se + jl(m & md, self.disp if n == "msajhd" else True)
             nt = (torch.log1p(m.sum(1).float()) - 4.0) / 0.6
-            return se + ((self.nhead(z).squeeze(-1) - nt) ** 2).mean(), z
+            return se + (0.0 if NOCOUNT else ((self.nhead(z).squeeze(-1) - nt) ** 2).mean()), z
         if n == "mstok":
             z = self.encode(xs, m); tok = self.cur["tok"]; L = tok.shape[1]  # (B, L) int64, -1 = padding
             n_t = m.sum(1); tgt_t = torch.where(tok >= 0, tok, torch.full_like(tok, -100))
@@ -364,6 +366,7 @@ class Task(nn.Module):
                 pt.mul_(mom).add_(ps.detach(), alpha=1 - mom)
 
 
+NOCOUNT = False  # --nocount: joint autoencoders without the track-count regression
 LJ_DROP, LJ_SMEAR = 0.10, 0.05  # lejepa view strength (--ljdrop, --ljsmear)
 ETAC = False  # --etac: eta relative to the event's mean track eta (removes the longitudinal boost of the event)
 
@@ -415,14 +418,14 @@ def main():
     ap.add_argument("--epochs", type=int, default=20); ap.add_argument("--bs", type=int, default=512)
     ap.add_argument("--lr", type=float, default=5e-4); ap.add_argument("--max-events", type=int, default=0)
     ap.add_argument("--suffix", default=""); ap.add_argument("--no-extract", action="store_true"); ap.add_argument("--dzin", action="store_true")
-    ap.add_argument("--chw", default=""); ap.add_argument("--wpow", type=float, default=1.0); ap.add_argument("--vis", default=""); ap.add_argument("--etac", action="store_true"); ap.add_argument("--ljdrop", type=float, default=0.10); ap.add_argument("--ljsmear", type=float, default=0.05)  # msd/msdw options; --etac: event-centred eta
+    ap.add_argument("--chw", default=""); ap.add_argument("--wpow", type=float, default=1.0); ap.add_argument("--vis", default=""); ap.add_argument("--etac", action="store_true"); ap.add_argument("--ljdrop", type=float, default=0.10); ap.add_argument("--ljsmear", type=float, default=0.05); ap.add_argument("--nocount", action="store_true")  # msd/msdw options; --etac: event-centred eta
     a = ap.parse_args()
-    global ETAC, LJ_DROP, LJ_SMEAR; ETAC = a.etac; LJ_DROP, LJ_SMEAR = a.ljdrop, a.ljsmear
+    global ETAC, LJ_DROP, LJ_SMEAR, NOCOUNT; ETAC = a.etac; NOCOUNT = a.nocount; LJ_DROP, LJ_SMEAR = a.ljdrop, a.ljsmear
     tag = f"{a.task}_{a.readout}_d{a.dim}_s{a.seed}{a.suffix}"
     if (EMB / f"{tag}.npz").exists():
         print(f"[{tag}] embedding exists, skipping", flush=True); return
     dev = torch.device("cuda"); sd = CKPT / tag; sd.mkdir(parents=True, exist_ok=True)
-    cfg = {k: v for k, v in vars(a).items() if not ((k in ("chw", "wpow", "vis") and v in ("", 1.0)) or (k == "etac" and v is False) or (k == "ljdrop" and v == 0.10) or (k == "ljsmear" and v == 0.05))} | {"tag": tag}  # new options enter the config only when set, so older runs still resume
+    cfg = {k: v for k, v in vars(a).items() if not ((k in ("chw", "wpow", "vis") and v in ("", 1.0)) or (k == "etac" and v is False) or (k == "ljdrop" and v == 0.10) or (k == "ljsmear" and v == 0.05) or (k == "nocount" and v is False))} | {"tag": tag}  # new options enter the config only when set, so older runs still resume
     if (sd / "config.json").exists() and json.loads((sd / "config.json").read_text()) != cfg:
         raise RuntimeError(f"[{tag}] config differs from the one on disk; use --suffix")
     (sd / "config.json").write_text(json.dumps(cfg, indent=1))
