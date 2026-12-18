@@ -52,6 +52,7 @@ def generate(model, z, nsteps=100, gen=None):
     return x
 
 
+import os
 def main():
     ap = argparse.ArgumentParser(); ap.add_argument("--tags", required=True); ap.add_argument("--n", type=int, default=20000)
     a = ap.parse_args(); dev = torch.device("cuda"); out_dir = OUT / "fidelity"; out_dir.mkdir(exist_ok=True)
@@ -72,14 +73,18 @@ def main():
             m = torch.arange(mt, device=dev)[None] < li[:, None]; t = make_targets(xb, m)
             tn = torch.nan_to_num((t - model.t_mu) / model.t_sd) * m[..., None]
             vis, hid = subset(m, 0.5, 0.5, g); hid = hid & m
-            if cfg["task"] == "msda":  # autoencoder: encode every track, regenerate every track
+            if cfg["task"] in ("msda", "msaj", "msajh"):  # autoencoder: encode every track, regenerate every track
                 vis, hid = m, m.clone()
             z = model.encode(tn * vis[..., None], vis)
-            if cfg["task"] in ("msdwn", "msda"):
-                logn_pred.append((model.nhead(z).squeeze(-1) * 0.6 + 4.0).cpu().numpy())
+            if cfg["task"] in ("msdwn", "msda", "msaj", "msajh"):
+                logn_pred.append((model.nhead(z).squeeze(-1) * 0.6 + 4.0).detach().cpu().numpy())
             bi = torch.arange(len(m), device=dev)[:, None].expand_as(m)[hid]
-            zg = generate(model, z[bi], gen=g) * model.t_sd + model.t_mu
-            zs = generate(model, z.roll(1, 0)[bi], gen=g) * model.t_sd + model.t_mu
+            if cfg["task"] in ("msaj", "msajh"):  # joint set decoder: generate the whole track set of each event together
+                zg = model.jsample(z, m, gen=g)[hid] * model.t_sd + model.t_mu
+                zs = model.jsample(z.roll(1, 0), m, gen=g)[hid] * model.t_sd + model.t_mu
+            else:
+                zg = generate(model, z[bi], gen=g) * model.t_sd + model.t_mu
+                zs = generate(model, z.roll(1, 0)[bi], gen=g) * model.t_sd + model.t_mu
             G = torch.zeros_like(t); G[hid] = zg; S = torch.zeros_like(t); S[hid] = zs
             pad = 128 - mt
             def P(a):

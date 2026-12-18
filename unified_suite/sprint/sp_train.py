@@ -23,7 +23,7 @@ import argparse, copy, json, math, os, time
 import numpy as np, torch, torch.nn as nn, torch.nn.functional as F
 from sp_common import CACHE, CKPT, EMB, MAX_T, load_all_eval, save_embedding
 
-SELECT_ON_VAL = {"msaj", "mtp", "mtp_nll", "mtp_mdn", "nllhist", "hist", "compat", "eflow", "nlleflow", "fact", "fact2", "fact2m", "facths", "fact3m", "fact3w", "fact3z", "msd", "msdw", "msdwn", "msda"}
+SELECT_ON_VAL = {"msaj", "msajh", "mtp", "mtp_nll", "mtp_mdn", "nllhist", "hist", "compat", "eflow", "nlleflow", "fact", "fact2", "fact2m", "facths", "fact3m", "fact3w", "fact3z", "msd", "msdw", "msdwn", "msda"}
 HIST_Q = [.005, .01, .025, .05, .1, .2, .3, .4, .5, .6, .7, .8, .9, .95, .975, .99, .995]
 
 
@@ -127,12 +127,13 @@ class Task(nn.Module):
             self.fe = nn.Linear(1, 16)
             self.head = nn.Sequential(nn.Linear(6 + 32 + D, 256), nn.GELU(), nn.Linear(256, 256), nn.GELU(), nn.Linear(256, 256), nn.GELU(), nn.Linear(256, 6))
             self.zin = nn.Sequential(nn.Linear(D, 256), nn.GELU(), nn.Linear(256, 6 + 32 + D))  # FiLM-like additive conditioning on the decoder input
-        elif name == "msaj":  # joint set autoencoder: a transformer decoder sees the whole noisy track set at once (one flow time per event)
+        elif name in ("msaj", "msajh"):  # joint set autoencoder: a transformer decoder sees the whole noisy track set at once (one flow time per event)
             c = torch.tensor(chw if chw else [1.0] * 6); self.register_buffer("chw", c / c.mean())
             self.nhead = mlp(D, 64, 1)
             self.din = nn.Linear(6 + 32, 128); self.dz = nn.Sequential(nn.Linear(D, 256), nn.GELU(), nn.Linear(256, 128))
             dl = nn.TransformerEncoderLayer(d_model=128, nhead=8, dim_feedforward=512, dropout=0.0, activation="gelu", batch_first=True, norm_first=True)
             self.dec = nn.TransformerEncoder(dl, num_layers=4, enable_nested_tensor=False); self.dout = nn.Linear(128, 6)
+            self.lead = nn.Parameter(torch.zeros(128))  # msajh: marks the pass that regenerates only the 8 leading-pT tracks
         elif name == "cst2":
             self.head = nn.Sequential(nn.Linear(D, 64), nn.GELU(), nn.Linear(64, 64))
         elif name in ("jepa", "jepa2"):
@@ -145,19 +146,19 @@ class Task(nn.Module):
         else:
             raise ValueError(name)
 
-    def jvel(self, xt, tt, z, m):  # msaj velocity field over a whole set: xt (B,T,6), tt (B,1), z (B,D), m (B,T)
+    def jvel(self, xt, tt, z, m, lead=False):  # msaj velocity field over a whole set: xt (B,T,6), tt (B,1), z (B,D), m (B,T)
         fr = torch.exp(torch.arange(8, device=xt.device).float() * 0.7)[None] * tt
         temb = torch.cat([torch.sin(fr), torch.cos(fr), torch.sin(2 * fr), torch.cos(2 * fr)], -1)
-        h = self.din(torch.cat([xt, temb[:, None].expand(-1, xt.shape[1], -1)], -1)) + self.dz(z)[:, None]
+        h = self.din(torch.cat([xt, temb[:, None].expand(-1, xt.shape[1], -1)], -1)) + self.dz(z)[:, None] + (self.lead if lead else 0.0)
         with torch.amp.autocast("cuda", dtype=torch.bfloat16):
             h = self.dec(h, src_key_padding_mask=~m)
         return torch.nan_to_num(self.dout(h.float()))
 
     @torch.no_grad()
-    def jsample(self, z, m, steps=100, gen=None):  # Euler integration of the joint flow from noise, for a given track mask
+    def jsample(self, z, m, steps=100, gen=None, lead=False):  # Euler integration of the joint flow from noise, for a given track mask
         x = torch.randn(m.shape + (6,), device=z.device, generator=gen)
         for k in range(steps):
-            x = x + self.jvel(x, torch.full((z.shape[0], 1), k / steps, device=z.device), z, m) / steps
+            x = x + self.jvel(x, torch.full((z.shape[0], 1), k / steps, device=z.device), z, m, lead) / steps
         return x
 
     def encode(self, xs, m):
@@ -271,12 +272,16 @@ class Task(nn.Module):
                 nt = (torch.log1p(m.sum(1).float()) - 4.0) / 0.6
                 return se.mean() + ((self.nhead(z).squeeze(-1) - nt) ** 2).mean(), z
             return se.mean(), z
-        if n == "msaj":
+        if n in ("msaj", "msajh"):
             z = self.encode(xs, m)
-            x0 = torch.randn(tgt.shape, device=dev, generator=gen); tt = rnd((B, 1), dev, gen)
-            xt = (1 - tt[..., None]) * x0 + tt[..., None] * tgt
-            se = ((self.jvel(xt, tt, z, m) - (tgt - x0)) ** 2 * self.chw).mean(-1)
-            se = (se * m.float()).sum() / m.float().sum().clamp(min=1.0)
+            def jl(mm, lead):  # joint flow-matching loss over the tracks in mask mm (one flow time per event)
+                x0 = torch.randn(tgt.shape, device=dev, generator=gen); tt = rnd((B, 1), dev, gen)
+                xt = (1 - tt[..., None]) * x0 + tt[..., None] * tgt
+                se = ((self.jvel(xt, tt, z, mm, lead) - (tgt - x0)) ** 2 * self.chw).mean(-1)
+                return (se * mm.float()).sum() / mm.float().sum().clamp(min=1.0)
+            se = jl(m, False)
+            if n == "msajh":  # tracks are stored in descending pT: the 8 leading tracks form a second, smaller set to regenerate
+                se = se + jl(m & (torch.arange(T, device=dev)[None] < 8), True)
             nt = (torch.log1p(m.sum(1).float()) - 4.0) / 0.6
             return se + ((self.nhead(z).squeeze(-1) - nt) ** 2).mean(), z
         if n == "cst2":
