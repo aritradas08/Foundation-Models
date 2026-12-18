@@ -13,6 +13,7 @@ case "$1" in
   surprise) $PY -u sp_surprise.py --tag $2 || exit 1; for e in nll_d1 nllsum_d1 nllf_d6; do $PY -u sp_score.py --emb ${2}_$e || exit 1; done ;;
   scoreq) $PY -u sp_score.py --emb $2 --sigma-q $3 --out-suffix _q$3 || exit 1 ;;
   minp) $PY -u sp_minp.py --emb $2 ${@:3} || exit 1 ;;
+  c2st) $PY -u sp_c2st.py --emb $2 ${@:3} || exit 1 ;;
   trainm) $PY -u sp_train.py --task $2 --dim $3 --readout $4 --seed $5 --epochs $6 --suffix "$7" || exit 1; T=${2}_${4}_d${3}_s${5}${7}; $PY -u sp_score.py --emb $T || exit 1; $PY -u sp_minp.py --emb $T || exit 1 ;;
   trainm2) $PY -u sp_train.py --task $2 --dim $3 --readout $4 --seed $5 --epochs $6 --suffix "$7" || exit 1; T=${2}_${4}_d${3}_s${5}${7}; $PY -u sp_minp.py --emb $T --group 2 --out-suffix _g2 || exit 1 ;;
   trainm3) $PY -u sp_train.py --task $2 --dim $3 --readout $4 --seed $5 --epochs $6 --suffix "$7" || exit 1; T=${2}_${4}_d${3}_s${5}${7}; $PY -u sp_minp.py --emb $T --group 3 --out-suffix _g3 || exit 1 ;;
