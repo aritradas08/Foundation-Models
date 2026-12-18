@@ -37,10 +37,14 @@ class Enc(nn.Module):
         self.cls_token = nn.Parameter(torch.randn(1, 1, md) * 0.02)
         layer = nn.TransformerEncoderLayer(d_model=md, nhead=8, dim_feedforward=256, dropout=0.025, activation="gelu", batch_first=True, norm_first=True)
         self.transformer = nn.TransformerEncoder(layer, num_layers=8, enable_nested_tensor=False)
-        pooled = md if readout == "cls" else (3 * md + 1 if readout == "ptw" else 2 * md + 1)
+        pooled = md if readout == "cls" else (3 * md + 1 if readout == "ptw" else (3 * md + 1 + 16 if readout == "ptwv" else 2 * md + 1))
+        if readout == "ptwv":  # rotation-invariant vector pooling: 16 learned channels, length of the pT-weighted sum of track directions
+            self.vproj = nn.Linear(md, 16)
         # ptw readout (energy-flow style pooling): adds the pT-weighted mean of the track outputs; the pT of each track is
         # recovered from input column 2 with pt_mu, pt_sd (set by the training script to the input standardisation of ln pT)
         self.register_buffer("pt_mu", torch.tensor(0.0)); self.register_buffer("pt_sd", torch.tensor(1.0))
+        if readout == "ptwv":
+            self.register_buffer("cs_mu", torch.zeros(2)); self.register_buffer("cs_sd", torch.ones(2))
         self.out_norm = nn.LayerNorm(pooled)
         self.out_proj = nn.Linear(pooled, latent_dim)
 
@@ -56,9 +60,14 @@ class Enc(nn.Module):
             mean = (t * mf).sum(1) / n
             mx = t.masked_fill(~mask[..., None], -1e4).max(1).values
             p = torch.cat([mean, mx, torch.log(n)], -1)
-            if self.readout == "ptw":
+            if self.readout in ("ptw", "ptwv"):
                 w = torch.exp((x[..., 2].float() * self.pt_sd + self.pt_mu).clamp(max=9.0)) * mask.float()
                 p = torch.cat([p, (t * w[..., None]).sum(1) / w.sum(1, keepdim=True).clamp(min=1e-6)], -1)
+            if self.readout == "ptwv":  # x[..., 4:6] are standardised cos, sin of the track azimuth relative to the leading track
+                c, sn = x[..., 4].float() * self.cs_sd[0] + self.cs_mu[0], x[..., 5].float() * self.cs_sd[1] + self.cs_mu[1]
+                g = self.vproj(t) * w[..., None]  # (B, T, 16)
+                vx, vy = (g * c[..., None]).sum(1), (g * sn[..., None]).sum(1)
+                p = torch.cat([p, torch.log1p(torch.sqrt(vx ** 2 + vy ** 2 + 1e-6))], -1)
         return self.out_proj(self.out_norm(p.float()))
 
 
@@ -361,6 +370,8 @@ def main():
                  vis=tuple(float(v) for v in a.vis.split(",")) if a.vis else (0.3, 0.7)).to(dev)
     if a.dzin:
         model.enc.pt_mu.fill_(float(t_mu[2])); model.enc.pt_sd.fill_(float(t_sd[2]))
+        if a.readout == "ptwv":
+            model.enc.cs_mu.copy_(t_mu[4:6]); model.enc.cs_sd.copy_(t_sd[4:6])
     else:
         model.enc.pt_mu.fill_(float(mean.flatten()[2])); model.enc.pt_sd.fill_(float(std.flatten()[2]))
     if a.task in ("jepa", "jepa2"):

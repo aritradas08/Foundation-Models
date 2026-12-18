@@ -1,4 +1,5 @@
 """Generation check for the masked set diffusion objectives (msd, msdw, msdwn).
+import os
 
 For held-out SM events (the downstream evaluation set, never used in pretraining) we hide half of each event's
 tracks, encode the visible half to z, and generate the hidden tracks from z with the trained flow-matching decoder
@@ -102,7 +103,7 @@ def main():
             r["count_head"] = {"corr": float(np.corrcoef(lp, lt)[0, 1]), "R2": float(1 - ((lp - lt) ** 2).mean() / lt.var())}
         report[tag] = r; print(tag, json.dumps(r["event"], indent=0)[:3000], flush=True)
         np.savez_compressed(out_dir / f"{tag}_samples.npz", true=Tt[:2000], gen=Tg[:2000], shuf=Ts[:2000], mask=Mh[:2000])
-    (out_dir / "fidelity.json").write_text(json.dumps(report, indent=1))
+    (out_dir / os.environ.get("FID_JSON", "fidelity.json")).write_text(json.dumps(report, indent=1))
 
 
 if __name__ == "__main__":

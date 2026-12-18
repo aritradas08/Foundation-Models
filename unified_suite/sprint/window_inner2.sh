@@ -23,7 +23,7 @@ worker() {
     took=0; n=$(wc -l < $Q)
     for i in $(seq 1 $n); do
       line=$(sed -n "${i}p" $Q); [ -z "$line" ] && continue
-      key=$(echo "$line" | tr ' /' '__')
+      key=$(echo "$line" | tr ' /' '__'); [ ${#key} -gt 200 ] && key="${key:0:150}_$(echo "$line" | md5sum | cut -c1-12)"
       { [ -e $L/$key.done ] || [ -e $L/$key.failed ]; } && continue
       if claim $key; then
         CUDA_VISIBLE_DEVICES=$g bash $HERE/run_one.sh $line > $O/logs/runs/$key.$SLURM_JOB_ID.log 2>&1
