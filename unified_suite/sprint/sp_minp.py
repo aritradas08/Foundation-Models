@@ -14,13 +14,14 @@ def main():
     ap = argparse.ArgumentParser(); ap.add_argument("--emb", required=True)
     ap.add_argument("--nulls", type=int, default=1000); ap.add_argument("--toys", type=int, default=100)
     ap.add_argument("--fracs", default="0.001,0.0015,0.0025,0.005,0.01,0.02"); ap.add_argument("--sigma-q", type=float, default=0.90)
-    ap.add_argument("--lam", type=float, default=1e-6); ap.add_argument("--joint-only", action="store_true"); ap.add_argument("--pca", action="store_true"); ap.add_argument("--out-suffix", default=""); ap.add_argument("--seed-offset", type=int, default=0); ap.add_argument("--group", type=int, default=1)
+    ap.add_argument("--lam", type=float, default=1e-6); ap.add_argument("--joint-only", action="store_true"); ap.add_argument("--pca", action="store_true"); ap.add_argument("--out-suffix", default=""); ap.add_argument("--seed-offset", type=int, default=0); ap.add_argument("--group", type=int, default=1); ap.add_argument("--pca-k", type=int, default=0)
     ap.add_argument("--signals", default="", help="comma-separated sample names to inject instead of the development signals (full fraction grid each)")
     a = ap.parse_args(); dev = torch.device("cuda"); n_r, n_d, M = 500_000, 100_000, 708
     fracs = [float(v) for v in a.fracs.split(",")]
     key = f"{a.emb}__minp{a.out_suffix}"; jp = SCORES / f"{key}.json"
     if jp.exists(): print(f"[{key}] exists, skipping"); return
-    d = np.load(EMB / f"{a.emb}.npz"); z = d["z"].astype(np.float32); lab = d["labels"]; names = label_names(); D = z.shape[1]
+    from sp_common import OLD_EMB
+    d = np.load(EMB / f"{a.emb}.npz" if (EMB / f"{a.emb}.npz").exists() else OLD_EMB / f"{a.emb}.npz"); z = d["z"].astype(np.float32); lab = d["labels"]; names = label_names(); D = z.shape[1]
     sig = dict(DEV_SIGNALS); one_frac = {}
     if a.signals:  # e.g. held-back quirk points; no development or practice signals in this run
         want = a.signals.split(","); sig = {l: nm for l, nm in names.items() if nm in want}
@@ -32,7 +33,8 @@ def main():
     if a.pca:  # rotate to principal axes of the reference sample (label-free), whitened; then test per axis as usual
         ir0 = np.random.default_rng(42 + a.seed_offset).permutation(len(zb))[:500_000]; r = zb[ir0].astype(np.float64)
         mu0 = r.mean(0); ev, V = np.linalg.eigh(np.cov((r - mu0).T)); o = np.argsort(ev)[::-1]; V = V[:, o] / np.sqrt(np.clip(ev[o], 1e-12, None))
-        z = ((z - mu0) @ V).astype(np.float32); zb = z[np.isin(lab, SM_LABELS)]
+        if a.pca_k: V = V[:, : a.pca_k]  # keep the top-k principal axes of the SM reference (label-free compression)
+        z = ((z - mu0) @ V).astype(np.float32); zb = z[np.isin(lab, SM_LABELS)]; D = z.shape[1]
     tests = ([] if (a.joint_only or D == 1) else [list(range(j, min(j + a.group, D))) for j in range(0, D, a.group)]) + [list(range(D))]
     T0, T1 = [], []   # per test: null statistics, {signal: {frac: toy statistics}}
     for cols in tests:
