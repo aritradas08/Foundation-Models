@@ -65,7 +65,7 @@ def main():
         st = rc["model"]; stats = {k: st[k] for k in ("t_mu", "t_sd", "edges", "logn_mu", "logn_sd")}
         model = Task(cfg["task"], cfg["dim"], cfg["readout"], stats, chw=[float(v) for v in cfg["chw"].split(",")] if cfg.get("chw") else None,
                      wpow=cfg.get("wpow", 1.0)).to(dev)
-        mk = model.load_state_dict(st, strict=False); assert set(mk.missing_keys) <= {"chw"} and not mk.unexpected_keys, mk; model.eval()  # oldest msd runs predate the chw buffer (all ones); assert cfg.get("dzin"), "only --dzin runs are supported"
+        mk = model.load_state_dict(st, strict=False); assert set(mk.missing_keys) <= {"chw", "lead"} and not mk.unexpected_keys, mk; model.eval()  # oldest msd runs predate the chw buffer (all ones); assert cfg.get("dzin"), "only --dzin runs are supported"
         g = torch.Generator(device=dev); g.manual_seed(2024)
         T_true, T_gen, T_shuf, M_hid, logn_pred = [], [], [], [], []
         for s in range(0, a.n, 2048):
@@ -73,13 +73,13 @@ def main():
             m = torch.arange(mt, device=dev)[None] < li[:, None]; t = make_targets(xb, m)
             tn = torch.nan_to_num((t - model.t_mu) / model.t_sd) * m[..., None]
             vis, hid = subset(m, 0.5, 0.5, g); hid = hid & m
-            if cfg["task"] in ("msda", "msaj", "msajh"):  # autoencoder: encode every track, regenerate every track
+            if cfg["task"] in ("msda", "msaj", "msajh", "msajd"):  # autoencoder: encode every track, regenerate every track
                 vis, hid = m, m.clone()
             z = model.encode(tn * vis[..., None], vis)
-            if cfg["task"] in ("msdwn", "msda", "msaj", "msajh"):
+            if cfg["task"] in ("msdwn", "msda", "msaj", "msajh", "msajd"):
                 logn_pred.append((model.nhead(z).squeeze(-1) * 0.6 + 4.0).detach().cpu().numpy())
             bi = torch.arange(len(m), device=dev)[:, None].expand_as(m)[hid]
-            if cfg["task"] in ("msaj", "msajh"):  # joint set decoder: generate the whole track set of each event together
+            if cfg["task"] in ("msaj", "msajh", "msajd"):  # joint set decoder: generate the whole track set of each event together
                 zg = model.jsample(z, m, gen=g)[hid] * model.t_sd + model.t_mu
                 zs = model.jsample(z.roll(1, 0), m, gen=g)[hid] * model.t_sd + model.t_mu
             else:

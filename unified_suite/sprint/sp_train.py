@@ -23,7 +23,7 @@ import argparse, copy, json, math, os, time
 import numpy as np, torch, torch.nn as nn, torch.nn.functional as F
 from sp_common import CACHE, CKPT, EMB, MAX_T, load_all_eval, save_embedding
 
-SELECT_ON_VAL = {"mstok", "msaj", "msajh", "mtp", "mtp_nll", "mtp_mdn", "nllhist", "hist", "compat", "eflow", "nlleflow", "fact", "fact2", "fact2m", "facths", "fact3m", "fact3w", "fact3z", "msd", "msdw", "msdwn", "msda"}
+SELECT_ON_VAL = {"mstok", "msaj", "msajh", "msajd", "mtp", "mtp_nll", "mtp_mdn", "nllhist", "hist", "compat", "eflow", "nlleflow", "fact", "fact2", "fact2m", "facths", "fact3m", "fact3w", "fact3z", "msd", "msdw", "msdwn", "msda"}
 HIST_Q = [.005, .01, .025, .05, .1, .2, .3, .4, .5, .6, .7, .8, .9, .95, .975, .99, .995]
 
 
@@ -137,7 +137,7 @@ class Task(nn.Module):
             self.fe = nn.Linear(1, 16)
             self.head = nn.Sequential(nn.Linear(6 + 32 + D, 256), nn.GELU(), nn.Linear(256, 256), nn.GELU(), nn.Linear(256, 256), nn.GELU(), nn.Linear(256, 6))
             self.zin = nn.Sequential(nn.Linear(D, 256), nn.GELU(), nn.Linear(256, 6 + 32 + D))  # FiLM-like additive conditioning on the decoder input
-        elif name in ("msaj", "msajh"):  # joint set autoencoder: a transformer decoder sees the whole noisy track set at once (one flow time per event)
+        elif name in ("msaj", "msajh", "msajd"):  # joint set autoencoder: a transformer decoder sees the whole noisy track set at once (one flow time per event)
             c = torch.tensor(chw if chw else [1.0] * 6); self.register_buffer("chw", c / c.mean())
             self.nhead = mlp(D, 64, 1)
             self.din = nn.Linear(6 + 32, 128); self.dz = nn.Sequential(nn.Linear(D, 256), nn.GELU(), nn.Linear(256, 128))
@@ -289,7 +289,7 @@ class Task(nn.Module):
                 nt = (torch.log1p(m.sum(1).float()) - 4.0) / 0.6
                 return se.mean() + ((self.nhead(z).squeeze(-1) - nt) ** 2).mean(), z
             return se.mean(), z
-        if n in ("msaj", "msajh"):
+        if n in ("msaj", "msajh", "msajd"):
             z = self.encode(xs, m)
             def jl(mm, lead):  # joint flow-matching loss over the tracks in mask mm (one flow time per event)
                 x0 = torch.randn(tgt.shape, device=dev, generator=gen); tt = rnd((B, 1), dev, gen)
@@ -299,6 +299,10 @@ class Task(nn.Module):
             se = jl(m, False)
             if n == "msajh":  # tracks are stored in descending pT: the 8 leading tracks form a second, smaller set to regenerate
                 se = se + jl(m & (torch.arange(T, device=dev)[None] < 8), True)
+            if n == "msajd":  # the 8 tracks with the largest |d0| (symlog d0 in physical units) form the second set
+                ad = torch.where(m, (tgt[..., 0] * self.t_sd[0] + self.t_mu[0]).abs(), torch.full_like(tgt[..., 0], -1.0))
+                kk = min(8, T); top = ad.topk(kk, dim=1).indices; md = torch.zeros_like(m); md.scatter_(1, top, True)
+                se = se + jl(m & md, True)
             nt = (torch.log1p(m.sum(1).float()) - 4.0) / 0.6
             return se + ((self.nhead(z).squeeze(-1) - nt) ** 2).mean(), z
         if n == "mstok":
