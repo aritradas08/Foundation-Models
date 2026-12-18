@@ -59,7 +59,7 @@ def main():
     xb_np = np.asarray(x[sm]); l = torch.from_numpy(ln[sm].astype(np.int64)).to(dev)
     report = {}
     for tag in a.tags.split(","):
-        cfg = json.loads((CKPT / tag / "config.json").read_text()); rc = torch.load(CKPT / tag / "resume.pt", map_location=dev)
+        cfg = json.loads((CKPT / tag / "config.json").read_text()); import sp_train; sp_train.ETAC = bool(cfg.get("etac")); rc = torch.load(CKPT / tag / "resume.pt", map_location=dev)
         st = rc["model"]; stats = {k: st[k] for k in ("t_mu", "t_sd", "edges", "logn_mu", "logn_sd")}
         model = Task(cfg["task"], cfg["dim"], cfg["readout"], stats, chw=[float(v) for v in cfg["chw"].split(",")] if cfg.get("chw") else None,
                      wpow=cfg.get("wpow", 1.0)).to(dev)
@@ -71,8 +71,10 @@ def main():
             m = torch.arange(mt, device=dev)[None] < li[:, None]; t = make_targets(xb, m)
             tn = torch.nan_to_num((t - model.t_mu) / model.t_sd) * m[..., None]
             vis, hid = subset(m, 0.5, 0.5, g); hid = hid & m
+            if cfg["task"] == "msda":  # autoencoder: encode every track, regenerate every track
+                vis, hid = m, m.clone()
             z = model.encode(tn * vis[..., None], vis)
-            if cfg["task"] == "msdwn":
+            if cfg["task"] in ("msdwn", "msda"):
                 logn_pred.append((model.nhead(z).squeeze(-1) * 0.6 + 4.0).cpu().numpy())
             bi = torch.arange(len(m), device=dev)[:, None].expand_as(m)[hid]
             zg = generate(model, z[bi], gen=g) * model.t_sd + model.t_mu

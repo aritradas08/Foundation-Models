@@ -273,12 +273,17 @@ class Task(nn.Module):
                 pt.mul_(mom).add_(ps.detach(), alpha=1 - mom)
 
 
+ETAC = False  # --etac: eta relative to the event's mean track eta (removes the longitudinal boost of the event)
+
+
 def make_targets(xb, m):
     """[symlog d0, symlog dz, ln pT, eta, cos dphi, sin dphi] with dz = z0 - median z0 over the event's tracks."""
     s = xb[..., 1]; z0 = torch.sign(s) * torch.expm1(s.abs().clamp(max=20.0))
     med = z0.masked_fill(~m, float("nan")).nanmedian(1, keepdim=True).values
     dz = z0 - med
     t = xb.clone(); t[..., 1] = torch.sign(dz) * torch.log1p(dz.abs())
+    if ETAC:
+        mf = m.float(); t[..., 3] = (t[..., 3] - (t[..., 3] * mf).sum(1, keepdim=True) / mf.sum(1, keepdim=True).clamp(min=1.0)) * mf
     return t
 
 
@@ -318,13 +323,14 @@ def main():
     ap.add_argument("--epochs", type=int, default=20); ap.add_argument("--bs", type=int, default=512)
     ap.add_argument("--lr", type=float, default=5e-4); ap.add_argument("--max-events", type=int, default=0)
     ap.add_argument("--suffix", default=""); ap.add_argument("--no-extract", action="store_true"); ap.add_argument("--dzin", action="store_true")
-    ap.add_argument("--chw", default=""); ap.add_argument("--wpow", type=float, default=1.0); ap.add_argument("--vis", default="")  # msd/msdw options
+    ap.add_argument("--chw", default=""); ap.add_argument("--wpow", type=float, default=1.0); ap.add_argument("--vis", default=""); ap.add_argument("--etac", action="store_true")  # msd/msdw options; --etac: event-centred eta
     a = ap.parse_args()
+    global ETAC; ETAC = a.etac
     tag = f"{a.task}_{a.readout}_d{a.dim}_s{a.seed}{a.suffix}"
     if (EMB / f"{tag}.npz").exists():
         print(f"[{tag}] embedding exists, skipping", flush=True); return
     dev = torch.device("cuda"); sd = CKPT / tag; sd.mkdir(parents=True, exist_ok=True)
-    cfg = {k: v for k, v in vars(a).items() if not (k in ("chw", "wpow", "vis") and v in ("", 1.0))} | {"tag": tag}  # new options enter the config only when set, so older runs still resume
+    cfg = {k: v for k, v in vars(a).items() if not ((k in ("chw", "wpow", "vis") and v in ("", 1.0)) or (k == "etac" and v is False))} | {"tag": tag}  # new options enter the config only when set, so older runs still resume
     if (sd / "config.json").exists() and json.loads((sd / "config.json").read_text()) != cfg:
         raise RuntimeError(f"[{tag}] config differs from the one on disk; use --suffix")
     (sd / "config.json").write_text(json.dumps(cfg, indent=1))
