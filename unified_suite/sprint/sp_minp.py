@@ -15,14 +15,19 @@ def main():
     ap.add_argument("--nulls", type=int, default=1000); ap.add_argument("--toys", type=int, default=100)
     ap.add_argument("--fracs", default="0.001,0.0015,0.0025,0.005,0.01,0.02"); ap.add_argument("--sigma-q", type=float, default=0.90)
     ap.add_argument("--lam", type=float, default=1e-6); ap.add_argument("--joint-only", action="store_true"); ap.add_argument("--pca", action="store_true"); ap.add_argument("--out-suffix", default=""); ap.add_argument("--seed-offset", type=int, default=0); ap.add_argument("--group", type=int, default=1)
+    ap.add_argument("--signals", default="", help="comma-separated sample names to inject instead of the development signals (full fraction grid each)")
     a = ap.parse_args(); dev = torch.device("cuda"); n_r, n_d, M = 500_000, 100_000, 708
     fracs = [float(v) for v in a.fracs.split(",")]
     key = f"{a.emb}__minp{a.out_suffix}"; jp = SCORES / f"{key}.json"
     if jp.exists(): print(f"[{key}] exists, skipping"); return
     d = np.load(EMB / f"{a.emb}.npz"); z = d["z"].astype(np.float32); lab = d["labels"]; names = label_names(); D = z.shape[1]
     sig = dict(DEV_SIGNALS); one_frac = {}
-    for l in np.unique(lab[lab >= EXTRA_BASE]):
-        if names[int(l)] in PRACTICE: sig[int(l)] = names[int(l)]; one_frac[int(l)] = True
+    if a.signals:  # e.g. held-back quirk points; no development or practice signals in this run
+        want = a.signals.split(","); sig = {l: nm for l, nm in names.items() if nm in want}
+        assert len(sig) == len(want), f"unknown signal names: {set(want) - set(sig.values())}"
+    else:
+        for l in np.unique(lab[lab >= EXTRA_BASE]):
+            if names[int(l)] in PRACTICE: sig[int(l)] = names[int(l)]; one_frac[int(l)] = True
     t0 = time.time(); zb = z[np.isin(lab, SM_LABELS)]; nonconv = 0; nfit = 0
     if a.pca:  # rotate to principal axes of the reference sample (label-free), whitened; then test per axis as usual
         ir0 = np.random.default_rng(42 + a.seed_offset).permutation(len(zb))[:500_000]; r = zb[ir0].astype(np.float64)
