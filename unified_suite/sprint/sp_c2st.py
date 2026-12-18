@@ -50,7 +50,8 @@ def main():
     key = f"{a.emb}__c2st{a.out_suffix}"; jp = SCORES / f"{key}.json"
     if jp.exists(): print(f"[{key}] exists, skipping"); return
     from sp_common import OLD_EMB
-    d = np.load(EMB / f"{a.emb}.npz" if (EMB / f"{a.emb}.npz").exists() else OLD_EMB / f"{a.emb}.npz"); z = d["z"].astype(np.float32); lab = d["labels"]; names = label_names(); D = z.shape[1]
+    cand = [EMB / f"{a.emb}.npz", EMB.parent / "embeddings_v3full" / f"{a.emb}.npz", OLD_EMB / f"{a.emb}.npz"]
+    d = np.load(next(p for p in cand if p.exists())); z = d["z"].astype(np.float32); lab = d["labels"]; names = label_names(); D = z.shape[1]
     t0 = time.time(); zb = z[np.isin(lab, SM_LABELS)]
     rng = np.random.default_rng(42 + a.seed_offset); perm = rng.permutation(len(zb)); ir, ip = perm[:n_r], perm[n_r:]
     mu, sd = zb[ir].mean(0), zb[ir].std(0); sd[sd < 1e-8] = 1.0
