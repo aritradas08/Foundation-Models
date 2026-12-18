@@ -23,7 +23,7 @@ import argparse, copy, json, math, os, time
 import numpy as np, torch, torch.nn as nn, torch.nn.functional as F
 from sp_common import CACHE, CKPT, EMB, MAX_T, load_all_eval, save_embedding
 
-SELECT_ON_VAL = {"msaj", "msajh", "mtp", "mtp_nll", "mtp_mdn", "nllhist", "hist", "compat", "eflow", "nlleflow", "fact", "fact2", "fact2m", "facths", "fact3m", "fact3w", "fact3z", "msd", "msdw", "msdwn", "msda"}
+SELECT_ON_VAL = {"mstok", "msaj", "msajh", "mtp", "mtp_nll", "mtp_mdn", "nllhist", "hist", "compat", "eflow", "nlleflow", "fact", "fact2", "fact2m", "facths", "fact3m", "fact3w", "fact3z", "msd", "msdw", "msdwn", "msda"}
 HIST_Q = [.005, .01, .025, .05, .1, .2, .3, .4, .5, .6, .7, .8, .9, .95, .975, .99, .995]
 
 
@@ -144,6 +144,11 @@ class Task(nn.Module):
             dl = nn.TransformerEncoderLayer(d_model=128, nhead=8, dim_feedforward=512, dropout=0.0, activation="gelu", batch_first=True, norm_first=True)
             self.dec = nn.TransformerEncoder(dl, num_layers=4, enable_nested_tensor=False); self.dout = nn.Linear(128, 6)
             self.lead = nn.Parameter(torch.zeros(128))  # msajh: marks the pass that regenerates only the 8 leading-pT tracks
+        elif name == "mstok":  # autoregressive token decoder: z -> 4 prefix vectors, then a causal transformer predicts the VQ codes of the event's tracks in pT order and an end token
+            self.cur = None; V = 8193
+            self.pre = nn.Linear(D, 4 * 256); self.temb = nn.Embedding(V, 256); self.pemb = nn.Parameter(torch.zeros(4 + 129, 256))
+            tl = nn.TransformerEncoderLayer(d_model=256, nhead=8, dim_feedforward=1024, dropout=0.0, activation="gelu", batch_first=True, norm_first=True)
+            self.tdec = nn.TransformerEncoder(tl, num_layers=4, enable_nested_tensor=False); self.tout = nn.Linear(256, V)
         elif name == "lejepa":  # no predictor, no teacher: invariance across views + SIGReg on the embedding itself
             self.lam = 0.05
         elif name == "cst2":
@@ -296,6 +301,19 @@ class Task(nn.Module):
                 se = se + jl(m & (torch.arange(T, device=dev)[None] < 8), True)
             nt = (torch.log1p(m.sum(1).float()) - 4.0) / 0.6
             return se + ((self.nhead(z).squeeze(-1) - nt) ** 2).mean(), z
+        if n == "mstok":
+            z = self.encode(xs, m); tok = self.cur["tok"]; L = tok.shape[1]  # (B, L) int64, -1 = padding
+            n_t = m.sum(1); tgt_t = torch.where(tok >= 0, tok, torch.full_like(tok, -100))
+            tgt_t = torch.cat([tgt_t, torch.full((B, 1), -100, device=dev, dtype=tok.dtype)], 1)
+            tgt_t[torch.arange(B, device=dev), n_t] = 8192  # end token after the last track
+            inp = self.temb(tok.clamp(min=0))  # inputs: tokens 0..L-1; position k predicts token k (prefix predicts token 0)
+            h = torch.cat([self.pre(z).view(B, 4, 256), inp], 1) + self.pemb[: 4 + L]
+            S = h.shape[1]; causal = torch.triu(torch.ones(S, S, device=dev, dtype=torch.bool), 1)
+            with torch.amp.autocast("cuda", dtype=torch.bfloat16):
+                o = self.tdec(h, mask=causal, is_causal=True)
+            logits = self.tout(o[:, 3:].float())  # positions 3..3+L predict tokens 0..L-1 and the end token
+            ce = F.cross_entropy(logits.reshape(-1, logits.shape[-1]), tgt_t.reshape(-1).long(), ignore_index=-100, reduction="sum")
+            return ce / (n_t.float() + 1).sum(), z  # nats per token; per-event NLL = this x mean(n+1)
         if n == "lejepa":
             # views: the original event + 3 augmented copies (drop 10% of tracks, Gaussian smear of 0.05 standardised units,
             # z-flip of dz0 and eta with probability 1/2). Loss (1-lam) * mean squared distance of each view to the mean view + lam * SIGReg
@@ -411,10 +429,15 @@ def main():
     N = len(ln); perm = np.random.default_rng(12345).permutation(N); n_val = N // 20
     val_idx = torch.from_numpy(np.sort(perm[:n_val])).to(dev); tr_idx = torch.from_numpy(perm[n_val:]).to(dev)
     xg = torch.from_numpy(x).to(dev); lg = torch.from_numpy(ln.astype(np.int64)).to(dev); del x
+    cur = {}; tokg = None
+    if a.task == "mstok":
+        tk = np.load(CACHE / "train_tok.npy", mmap_mode="r"); tokg = torch.from_numpy(np.asarray(tk[: len(ln)]).astype(np.int16)).to(dev)
 
     def batch(idx):
         l = lg[idx]; mt = max(int(l.max()), 1); xb = xg[idx, :mt]; m = torch.arange(mt, device=dev)[None] < l[:, None]
         t = make_targets(xb, m)
+        if tokg is not None:
+            cur["tok"] = tokg[idx, :mt].long()
         return ((xb - mean) / std) * m[..., None], t, m
 
     # target statistics from the first 100k training events (fixed, stored with the model)
@@ -436,6 +459,8 @@ def main():
         model.enc.pt_mu.fill_(float(mean.flatten()[2])); model.enc.pt_sd.fill_(float(std.flatten()[2]))
     if a.task in ("jepa", "jepa2"):
         model.teacher.load_state_dict(model.enc.state_dict())
+    if a.task == "mstok":
+        model.cur = cur
     init_state = copy.deepcopy(model.enc.state_dict())
     params = [p for p in model.parameters() if p.requires_grad]
     opt = torch.optim.AdamW(params, lr=a.lr, weight_decay=1e-4)
