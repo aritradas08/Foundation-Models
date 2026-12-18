@@ -23,7 +23,7 @@ import argparse, copy, json, math, os, time
 import numpy as np, torch, torch.nn as nn, torch.nn.functional as F
 from sp_common import CACHE, CKPT, EMB, MAX_T, load_all_eval, save_embedding
 
-SELECT_ON_VAL = {"mstok", "msaj", "msajh", "msajd", "msajhd", "mtp", "mtp_nll", "mtp_mdn", "nllhist", "hist", "compat", "eflow", "nlleflow", "fact", "fact2", "fact2m", "facths", "fact3m", "fact3w", "fact3z", "msd", "msdw", "msdwn", "msda"}
+SELECT_ON_VAL = {"mstok", "msaj", "msajh", "msajd", "msajhd", "msajm", "mtp", "mtp_nll", "mtp_mdn", "nllhist", "hist", "compat", "eflow", "nlleflow", "fact", "fact2", "fact2m", "facths", "fact3m", "fact3w", "fact3z", "msd", "msdw", "msdwn", "msda"}
 HIST_Q = [.005, .01, .025, .05, .1, .2, .3, .4, .5, .6, .7, .8, .9, .95, .975, .99, .995]
 
 
@@ -137,13 +137,15 @@ class Task(nn.Module):
             self.fe = nn.Linear(1, 16)
             self.head = nn.Sequential(nn.Linear(6 + 32 + D, 256), nn.GELU(), nn.Linear(256, 256), nn.GELU(), nn.Linear(256, 256), nn.GELU(), nn.Linear(256, 6))
             self.zin = nn.Sequential(nn.Linear(D, 256), nn.GELU(), nn.Linear(256, 6 + 32 + D))  # FiLM-like additive conditioning on the decoder input
-        elif name in ("msaj", "msajh", "msajd", "msajhd"):  # joint set autoencoder: a transformer decoder sees the whole noisy track set at once (one flow time per event)
+        elif name in ("msaj", "msajh", "msajd", "msajhd", "msajm"):  # joint set autoencoder: a transformer decoder sees the whole noisy track set at once (one flow time per event)
             c = torch.tensor(chw if chw else [1.0] * 6); self.register_buffer("chw", c / c.mean())
             self.nhead = mlp(D, 64, 1)
             self.din = nn.Linear(6 + 32, 128); self.dz = nn.Sequential(nn.Linear(D, 256), nn.GELU(), nn.Linear(256, 128))
             dl = nn.TransformerEncoderLayer(d_model=128, nhead=8, dim_feedforward=512, dropout=0.0, activation="gelu", batch_first=True, norm_first=True)
             self.dec = nn.TransformerEncoder(dl, num_layers=4, enable_nested_tensor=False); self.dout = nn.Linear(128, 6)
             self.lead = nn.Parameter(torch.zeros(128))  # msajh: marks the pass that regenerates only the 8 leading-pT tracks
+            if name == "msajm":
+                self.hidf = nn.Parameter(torch.zeros(128))  # msajm: marks the pass that regenerates the hidden tracks from the visible ones
             if name == "msajhd":
                 self.disp = nn.Parameter(torch.zeros(128))  # msajhd: marks the pass over the 8 largest-|d0| tracks
         elif name == "mstok":  # autoregressive token decoder: z -> 4 prefix vectors, then a causal transformer predicts the VQ codes of the event's tracks in pT order and an end token
@@ -291,15 +293,19 @@ class Task(nn.Module):
                 nt = (torch.log1p(m.sum(1).float()) - 4.0) / 0.6
                 return se.mean() + ((self.nhead(z).squeeze(-1) - nt) ** 2).mean(), z
             return se.mean(), z
-        if n in ("msaj", "msajh", "msajd", "msajhd"):
+        if n in ("msaj", "msajh", "msajd", "msajhd", "msajm"):
             z = self.encode(xs, m)
-            def jl(mm, lead):  # joint flow-matching loss over the tracks in mask mm (one flow time per event)
+            def jl(mm, lead, zz=None):  # joint flow-matching loss over the tracks in mask mm (one flow time per event)
+                zz = z if zz is None else zz
                 x0 = torch.randn(tgt.shape, device=dev, generator=gen); tt = rnd((B, 1), dev, gen)
                 xt = (1 - tt[..., None]) * x0 + tt[..., None] * tgt
-                se = ((self.jvel(xt, tt, z, mm, lead) - (tgt - x0)) ** 2 * self.chw).mean(-1)
+                se = ((self.jvel(xt, tt, zz, mm, lead) - (tgt - x0)) ** 2 * self.chw).mean(-1)
                 return (se * mm.float()).sum() / mm.float().sum().clamp(min=1.0)
             se = jl(m, False)
-            if n in ("msajh", "msajhd"):  # tracks are stored in descending pT: the 8 leading tracks form a second, smaller set to regenerate
+            if n == "msajm":  # masked pass: encode a random 30-70% of the tracks, regenerate the hidden rest jointly through the same bottleneck
+                vis, hid = subset(m, 0.3, 0.7, gen)
+                se = se + jl(hid, self.hidf, self.encode(xs, vis))
+            if n in ("msajh", "msajhd", "msajm"):  # tracks are stored in descending pT: the 8 leading tracks form a second, smaller set to regenerate
                 se = se + jl(m & (torch.arange(T, device=dev)[None] < 8), True)
             if n in ("msajd", "msajhd"):  # the 8 tracks with the largest |d0| (symlog d0 in physical units) form the second set
                 ad = torch.where(m, (tgt[..., 0] * self.t_sd[0] + self.t_mu[0]).abs(), torch.full_like(tgt[..., 0], -1.0))

@@ -73,13 +73,13 @@ def main():
             m = torch.arange(mt, device=dev)[None] < li[:, None]; t = make_targets(xb, m)
             tn = torch.nan_to_num((t - model.t_mu) / model.t_sd) * m[..., None]
             vis, hid = subset(m, 0.5, 0.5, g); hid = hid & m
-            if cfg["task"] in ("msda", "msaj", "msajh", "msajd", "msajhd"):  # autoencoder: encode every track, regenerate every track
+            if cfg["task"] in ("msda", "msaj", "msajh", "msajd", "msajhd", "msajm"):  # autoencoder: encode every track, regenerate every track
                 vis, hid = m, m.clone()
             z = model.encode(tn * vis[..., None], vis)
-            if cfg["task"] in ("msdwn", "msda", "msaj", "msajh", "msajd", "msajhd"):
+            if cfg["task"] in ("msdwn", "msda", "msaj", "msajh", "msajd", "msajhd", "msajm"):
                 logn_pred.append((model.nhead(z).squeeze(-1) * 0.6 + 4.0).detach().cpu().numpy())
             bi = torch.arange(len(m), device=dev)[:, None].expand_as(m)[hid]
-            if cfg["task"] in ("msaj", "msajh", "msajd", "msajhd"):  # joint set decoder: generate the whole track set of each event together
+            if cfg["task"] in ("msaj", "msajh", "msajd", "msajhd", "msajm"):  # joint set decoder: generate the whole track set of each event together
                 zg = model.jsample(z, m, gen=g)[hid] * model.t_sd + model.t_mu
                 zs = model.jsample(z.roll(1, 0), m, gen=g)[hid] * model.t_sd + model.t_mu
             else:
