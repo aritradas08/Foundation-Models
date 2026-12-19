@@ -19,7 +19,7 @@ position cannot serve as an event identifier for contrastive or JEPA tasks.
 Reconstruction targets use dz = z0 - median z0 of the event, so the primary-vertex position is not the thing to learn.
 """
 from __future__ import annotations
-import argparse, copy, json, math, os, time
+import argparse, copy, json, math, os, shutil, time
 import numpy as np, torch, torch.nn as nn, torch.nn.functional as F
 from sp_common import CACHE, CKPT, EMB, MAX_T, load_all_eval, save_embedding
 
@@ -448,14 +448,14 @@ def main():
     ap.add_argument("--epochs", type=int, default=20); ap.add_argument("--bs", type=int, default=512)
     ap.add_argument("--lr", type=float, default=5e-4); ap.add_argument("--max-events", type=int, default=0)
     ap.add_argument("--suffix", default=""); ap.add_argument("--no-extract", action="store_true"); ap.add_argument("--dzin", action="store_true")
-    ap.add_argument("--chw", default=""); ap.add_argument("--wpow", type=float, default=1.0); ap.add_argument("--vis", default=""); ap.add_argument("--etac", action="store_true"); ap.add_argument("--ljdrop", type=float, default=0.10); ap.add_argument("--ljsmear", type=float, default=0.05); ap.add_argument("--nocount", action="store_true"); ap.add_argument("--ips", type=float, default=0.0); ap.add_argument("--ips2", type=float, default=0.0); ap.add_argument("--qg", default=""); ap.add_argument("--ple", type=int, default=0)  # msd/msdw options; --etac: event-centred eta
+    ap.add_argument("--chw", default=""); ap.add_argument("--wpow", type=float, default=1.0); ap.add_argument("--vis", default=""); ap.add_argument("--etac", action="store_true"); ap.add_argument("--ljdrop", type=float, default=0.10); ap.add_argument("--ljsmear", type=float, default=0.05); ap.add_argument("--nocount", action="store_true"); ap.add_argument("--ips", type=float, default=0.0); ap.add_argument("--ips2", type=float, default=0.0); ap.add_argument("--sched", default="cos"); ap.add_argument("--decay-frac", type=float, default=0.2); ap.add_argument("--branch-from", default=""); ap.add_argument("--qg", default=""); ap.add_argument("--ple", type=int, default=0)  # msd/msdw options; --etac: event-centred eta
     a = ap.parse_args()
     global ETAC, LJ_DROP, LJ_SMEAR, NOCOUNT, IPS, IPS2, NF, QG_COLS, PLE; QG_COLS = [int(c) for c in a.qg.split(",")] if a.qg else []; PLE = a.ple; assert 2 not in QG_COLS, "column 2 (ln pT) gives the ptw readout its weights"; assert not ((QG_COLS or PLE) and not a.dzin), "--qg/--ple need --dzin"; ETAC = a.etac; IPS = a.ips; IPS2 = a.ips2; NF = 8 if a.ips2 > 0 else 6; assert not (a.ips2 > 0 and not a.dzin), "--ips2 needs --dzin"; NOCOUNT = a.nocount; LJ_DROP, LJ_SMEAR = a.ljdrop, a.ljsmear
     tag = f"{a.task}_{a.readout}_d{a.dim}_s{a.seed}{a.suffix}"
     if (EMB / f"{tag}.npz").exists():
         print(f"[{tag}] embedding exists, skipping", flush=True); return
     dev = torch.device("cuda"); sd = CKPT / tag; sd.mkdir(parents=True, exist_ok=True)
-    cfg = {k: v for k, v in vars(a).items() if not ((k in ("chw", "wpow", "vis") and v in ("", 1.0)) or (k == "etac" and v is False) or (k == "ljdrop" and v == 0.10) or (k == "ljsmear" and v == 0.05) or (k == "nocount" and v is False) or (k in ("ips", "ips2") and v == 0.0) or (k == "qg" and v == "") or (k == "ple" and v == 0))} | {"tag": tag}  # new options enter the config only when set, so older runs still resume
+    cfg = {k: v for k, v in vars(a).items() if not ((k in ("chw", "wpow", "vis") and v in ("", 1.0)) or (k == "etac" and v is False) or (k == "ljdrop" and v == 0.10) or (k == "ljsmear" and v == 0.05) or (k == "nocount" and v is False) or (k in ("ips", "ips2") and v == 0.0) or (k == "qg" and v == "") or (k == "ple" and v == 0) or (k == "sched" and v == "cos") or (k == "decay_frac" and v == 0.2) or (k == "branch_from" and v == ""))} | {"tag": tag}  # new options enter the config only when set, so older runs still resume
     if (sd / "config.json").exists() and json.loads((sd / "config.json").read_text()) != cfg:
         raise RuntimeError(f"[{tag}] config differs from the one on disk; use --suffix")
     (sd / "config.json").write_text(json.dumps(cfg, indent=1))
@@ -513,7 +513,12 @@ def main():
     params = [p for p in model.parameters() if p.requires_grad]
     opt = torch.optim.AdamW(params, lr=a.lr, weight_decay=1e-4)
     spe = len(tr_idx) // a.bs; total = a.epochs * spe; warm = 500
-    sched = torch.optim.lr_scheduler.LambdaLR(opt, lambda s: min(1.0, (s + 1) / warm) * 0.5 * (1 + math.cos(math.pi * max(0.0, s - warm) / max(1, total - warm))))
+    if a.sched == "wsd":  # warmup, stable at the peak rate, then linear decay to 0 over the last decay_frac of the epochs
+        dse = a.epochs - max(1, round(a.decay_frac * a.epochs)); s0 = dse * spe
+        sched = torch.optim.lr_scheduler.LambdaLR(opt, lambda s: min(1.0, (s + 1) / warm) * (1.0 if s < s0 else max(0.0, (total - s) / max(1, total - s0))))
+    else:
+        dse = None
+        sched = torch.optim.lr_scheduler.LambdaLR(opt, lambda s: min(1.0, (s + 1) / warm) * 0.5 * (1 + math.cos(math.pi * max(0.0, s - warm) / max(1, total - warm))))
 
     def norm_t(t):
         return (t - model.t_mu) / model.t_sd
@@ -540,6 +545,12 @@ def main():
         model.load_state_dict(rc["model"]); opt.load_state_dict(rc["opt"]); sched.load_state_dict(rc["sched"])
         hist, start, best, init_state = rc["hist"], rc["epoch"] + 1, rc["best"], rc["init_state"]
         print(f"[{tag}] resumed at epoch {start}", flush=True)
+    elif a.branch_from:  # wsd: start from another run's checkpoint taken at the end of a stable (undecayed) epoch, then follow this run's schedule
+        rc = torch.load(a.branch_from, map_location=dev)
+        model.load_state_dict(rc["model"]); opt.load_state_dict(rc["opt"])
+        hist, start, best, init_state = rc["hist"], rc["epoch"] + 1, rc["best"], rc["init_state"]
+        sched.last_epoch = rc["epoch"] * spe - 1; sched.step()
+        print(f"[{tag}] branched from {a.branch_from} at epoch {start}", flush=True)
     elif a.epochs > 0:
         v, es, er = validate(); hist.append({"epoch": 0.5, "train": v, "val": v, "embed_std": es, "erank": er, "sec": 0.0})  # untrained reference point
     for ep in range(start, a.epochs + 1):
@@ -558,6 +569,8 @@ def main():
             best = v; torch.save(model.enc.state_dict(), sd / "encoder_best.pt")
         tmp = sd / f".resume.{os.getpid()}.pt"
         torch.save({"model": model.state_dict(), "opt": opt.state_dict(), "sched": sched.state_dict(), "hist": hist, "epoch": ep, "best": best, "init_state": init_state}, tmp); os.replace(tmp, rp)
+        if dse is not None and ep <= dse:  # wsd: keep every stable-phase state, so a decay can later be branched from any of them
+            shutil.copyfile(rp, sd / f"stable_ep{ep:03d}.pt")
         json.dump(hist, open(sd / "history.json", "w"))
         with open(sd / "steps.jsonl", "a") as fs:
             fs.writelines(json.dumps(r) + "\n" for r in steps)
