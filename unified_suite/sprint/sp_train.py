@@ -104,6 +104,19 @@ def sigreg(z, gen, M=256):
     return N * torch.trapz(err * torch.exp(-t ** 2 / 2), t, dim=-1).mean()
 
 
+def epps(z, target="laplace", M=256, tmax=3.0, knots=17):
+    """Sliced Epps-Pulley statistic as in github.com/AMHermansen/ml_utils (regularization/sliced_epps_pulley.py, rev 8f130de):
+    knots on [0, tmax] with doubled trapezoid weights times exp(-t^2/2); target characteristic function exp(-t^2/2) (Gaussian)
+    or (1 + t^2)^(-(D+1)/2) (multivariate Laplace, KerJEPA appendix C); scaled by the batch size, averaged over M directions."""
+    N, D = z.shape; A = torch.randn(D, M, device=z.device); A = A / A.norm(dim=0, keepdim=True)
+    t = torch.linspace(0, tmax, knots, device=z.device); dt = tmax / (knots - 1)
+    w = torch.full((knots,), 2 * dt, device=z.device); w[[0, -1]] = dt; w = w * torch.exp(-t ** 2 / 2)
+    phi = torch.exp(-t ** 2 / 2) if target == "gauss" else (1 + t ** 2) ** (-(D + 1) / 2)
+    xt = (z.float() @ A)[..., None] * t
+    err = (torch.cos(xt).mean(0) - phi) ** 2 + torch.sin(xt).mean(0) ** 2
+    return ((err @ w) * N).mean()
+
+
 def nt_xent(a, b, T):
     z = F.normalize(torch.cat([a, b]), dim=1); B = a.shape[0]
     s = z @ z.T / T
@@ -164,6 +177,8 @@ class Task(nn.Module):
             self.tdec = nn.TransformerEncoder(tl, num_layers=4, enable_nested_tensor=False); self.tout = nn.Linear(256, V)
         elif name == "lejepa":  # no predictor, no teacher: invariance across views + SIGReg on the embedding itself
             self.lam = 0.05
+        elif name == "lejepa2":  # recipe of arXiv 2611.31011 (github.com/AMHermansen/lijepa): loss on a 3-layer projector output of width 16
+            self.proj = nn.Sequential(nn.Linear(D, 4 * D), nn.BatchNorm1d(4 * D), nn.GELU(), nn.Linear(4 * D, 4 * D), nn.BatchNorm1d(4 * D), nn.GELU(), nn.Linear(4 * D, 16))
         elif name == "cst2":
             self.head = nn.Sequential(nn.Linear(D, 64), nn.GELU(), nn.Linear(64, 64))
         elif name in ("jepa", "jepa2"):
@@ -360,6 +375,27 @@ class Task(nn.Module):
             inv = ((Z - mu) ** 2).sum(-1).mean()
             sr = sum(sigreg(v, gen) for v in zs) / len(zs)
             return (1 - self.lam) * inv + self.lam * sr, zs[0]
+        if n == "lejepa2":
+            # views as in arXiv 2611.31011 adapted to events: the full event plus 3 views; each view keeps a fraction LJ_KEEP of the
+            # tracks, shifts every eta by y ~ N(0, LJ_BOOST) (longitudinal boost), flips z with probability 1/2 (eta and dz0 change
+            # sign) and smears eta and phi of each track by N(0, 0.1 / max(pT, 1 GeV)). d0, dz0 and pT are not smeared.
+            # Loss (1 - LJ_LAM) * mean squared distance of each projected view to the mean view + LJ_LAM * Epps-Pulley toward LJ_TARGET.
+            sd, mu = self.t_sd[:6], self.t_mu[:6]; raw = xs[..., :6].float() * sd + mu
+            zs = [self.encode(xs, m)]
+            for _ in range(3):
+                keep = m & (rnd((B, T), dev, gen) < LJ_KEEP); keep = torch.where(keep.any(1, keepdim=True), keep, m)
+                r = raw.clone(); s = 0.1 / torch.exp(r[..., 2].clamp(max=9.0)).clamp(min=1.0)
+                y = LJ_BOOST * torch.randn((B, 1), device=dev, generator=gen); fl = (rnd((B, 1), dev, gen) < 0.5).float() * -2 + 1
+                r[..., 3] = (r[..., 3] + y + s * torch.randn((B, T), device=dev, generator=gen)) * fl; r[..., 1] = r[..., 1] * fl
+                dp = s * torch.randn((B, T), device=dev, generator=gen); c, si = raw[..., 4], raw[..., 5]
+                r[..., 4] = c * torch.cos(dp) - si * torch.sin(dp); r[..., 5] = si * torch.cos(dp) + c * torch.sin(dp)
+                xa = xs.clone(); xa[..., :6] = ((r - mu) / sd).to(xa.dtype)
+                zs.append(self.encode(xa * keep[..., None], keep))
+            Z = torch.stack(zs); V = Z.shape[0]
+            P = self.proj(Z.float().reshape(V * B, -1)).float().reshape(V, B, -1)
+            inv = ((P - P.mean(0, keepdim=True)) ** 2).mean()
+            sr = sum(epps(P[v], LJ_TARGET) for v in range(V)) / V
+            return (1 - LJ_LAM) * inv + LJ_LAM * sr, zs[0]
         if n == "cst2":
             a, _ = subset(m, 0.5, 0.5, gen); b = m & ~a
             b = torch.where(b.any(1, keepdim=True), b, a)  # one-track events: both views are that track
@@ -396,6 +432,7 @@ FMASK, FLOSS, FTIME = 0.0, 1.0, "uniform"  # --field-mask, --field-loss, --flow-
 SIGLAM = 0.0  # --sigreg L: add L * SIGReg(z) to the joint autoencoder losses
 NOCOUNT = False  # --nocount: joint autoencoders without the track-count regression
 LJ_DROP, LJ_SMEAR = 0.10, 0.05  # lejepa view strength (--ljdrop, --ljsmear)
+LJ_KEEP, LJ_BOOST, LJ_LAM, LJ_TARGET = 0.7, 0.3, 0.02, "laplace"  # lejepa2 (--ljkeep, --ljboost, --ljlam, --ljtarget)
 IPS2 = 0.0  # --ips2 S: append d0 and dz at a second scale S as track features 7 and 8 (encoder input and reconstruction target)
 QG_COLS = []  # --qg "0,1": these target columns pass through a rank-Gauss (quantile) transform fitted on training tracks
 QG_TAB = None  # (knots (C, Q), Gaussian values (Q,)) once fitted
@@ -463,14 +500,14 @@ def main():
     ap.add_argument("--epochs", type=int, default=20); ap.add_argument("--bs", type=int, default=512)
     ap.add_argument("--lr", type=float, default=5e-4); ap.add_argument("--max-events", type=int, default=0)
     ap.add_argument("--suffix", default=""); ap.add_argument("--no-extract", action="store_true"); ap.add_argument("--dzin", action="store_true")
-    ap.add_argument("--chw", default=""); ap.add_argument("--wpow", type=float, default=1.0); ap.add_argument("--vis", default=""); ap.add_argument("--etac", action="store_true"); ap.add_argument("--ljdrop", type=float, default=0.10); ap.add_argument("--ljsmear", type=float, default=0.05); ap.add_argument("--nocount", action="store_true"); ap.add_argument("--ips", type=float, default=0.0); ap.add_argument("--ips2", type=float, default=0.0); ap.add_argument("--sigreg", type=float, default=0.0); ap.add_argument("--field-mask", type=float, default=0.0); ap.add_argument("--field-loss", type=float, default=1.0); ap.add_argument("--flow-time", default="uniform"); ap.add_argument("--sched", default="cos"); ap.add_argument("--decay-frac", type=float, default=0.2); ap.add_argument("--branch-from", default=""); ap.add_argument("--qg", default=""); ap.add_argument("--ple", type=int, default=0)  # msd/msdw options; --etac: event-centred eta
+    ap.add_argument("--chw", default=""); ap.add_argument("--wpow", type=float, default=1.0); ap.add_argument("--vis", default=""); ap.add_argument("--etac", action="store_true"); ap.add_argument("--ljdrop", type=float, default=0.10); ap.add_argument("--ljsmear", type=float, default=0.05); ap.add_argument("--ljkeep", type=float, default=0.7); ap.add_argument("--ljboost", type=float, default=0.3); ap.add_argument("--ljlam", type=float, default=0.02); ap.add_argument("--ljtarget", default="laplace"); ap.add_argument("--nocount", action="store_true"); ap.add_argument("--ips", type=float, default=0.0); ap.add_argument("--ips2", type=float, default=0.0); ap.add_argument("--sigreg", type=float, default=0.0); ap.add_argument("--field-mask", type=float, default=0.0); ap.add_argument("--field-loss", type=float, default=1.0); ap.add_argument("--flow-time", default="uniform"); ap.add_argument("--sched", default="cos"); ap.add_argument("--decay-frac", type=float, default=0.2); ap.add_argument("--branch-from", default=""); ap.add_argument("--qg", default=""); ap.add_argument("--ple", type=int, default=0)  # msd/msdw options; --etac: event-centred eta
     a = ap.parse_args()
-    global ETAC, LJ_DROP, LJ_SMEAR, NOCOUNT, IPS, IPS2, NF, QG_COLS, PLE, SIGLAM, FMASK, FLOSS, FTIME; SIGLAM = a.sigreg; FMASK, FLOSS, FTIME = a.field_mask, a.field_loss, a.flow_time; assert not (FMASK > 0 and a.ips2 > 0), "--field-mask assumes six target columns"; QG_COLS = [int(c) for c in a.qg.split(",")] if a.qg else []; PLE = a.ple; assert 2 not in QG_COLS, "column 2 (ln pT) gives the ptw readout its weights"; assert not ((QG_COLS or PLE) and not a.dzin), "--qg/--ple need --dzin"; ETAC = a.etac; IPS = a.ips; IPS2 = a.ips2; NF = 8 if a.ips2 > 0 else 6; assert not (a.ips2 > 0 and not a.dzin), "--ips2 needs --dzin"; NOCOUNT = a.nocount; LJ_DROP, LJ_SMEAR = a.ljdrop, a.ljsmear
+    global ETAC, LJ_DROP, LJ_SMEAR, NOCOUNT, IPS, IPS2, NF, QG_COLS, PLE, SIGLAM, FMASK, FLOSS, FTIME; SIGLAM = a.sigreg; FMASK, FLOSS, FTIME = a.field_mask, a.field_loss, a.flow_time; assert not (FMASK > 0 and a.ips2 > 0), "--field-mask assumes six target columns"; QG_COLS = [int(c) for c in a.qg.split(",")] if a.qg else []; PLE = a.ple; assert 2 not in QG_COLS, "column 2 (ln pT) gives the ptw readout its weights"; assert not ((QG_COLS or PLE) and not a.dzin), "--qg/--ple need --dzin"; ETAC = a.etac; IPS = a.ips; IPS2 = a.ips2; NF = 8 if a.ips2 > 0 else 6; assert not (a.ips2 > 0 and not a.dzin), "--ips2 needs --dzin"; NOCOUNT = a.nocount; LJ_DROP, LJ_SMEAR = a.ljdrop, a.ljsmear; global LJ_KEEP, LJ_BOOST, LJ_LAM, LJ_TARGET; LJ_KEEP, LJ_BOOST, LJ_LAM, LJ_TARGET = a.ljkeep, a.ljboost, a.ljlam, a.ljtarget
     tag = f"{a.task}_{a.readout}_d{a.dim}_s{a.seed}{a.suffix}"
     if (EMB / f"{tag}.npz").exists():
         print(f"[{tag}] embedding exists, skipping", flush=True); return
     dev = torch.device("cuda"); sd = CKPT / tag; sd.mkdir(parents=True, exist_ok=True)
-    cfg = {k: v for k, v in vars(a).items() if not ((k in ("chw", "wpow", "vis") and v in ("", 1.0)) or (k == "etac" and v is False) or (k == "ljdrop" and v == 0.10) or (k == "ljsmear" and v == 0.05) or (k == "nocount" and v is False) or (k in ("ips", "ips2") and v == 0.0) or (k == "qg" and v == "") or (k == "ple" and v == 0) or (k == "sigreg" and v == 0.0) or (k == "field_mask" and v == 0.0) or (k == "field_loss" and v == 1.0) or (k == "flow_time" and v == "uniform") or (k == "sched" and v == "cos") or (k == "decay_frac" and v == 0.2) or (k == "branch_from" and v == ""))} | {"tag": tag}  # new options enter the config only when set, so older runs still resume
+    cfg = {k: v for k, v in vars(a).items() if not ((k in ("chw", "wpow", "vis") and v in ("", 1.0)) or (k == "etac" and v is False) or (k == "ljdrop" and v == 0.10) or (k == "ljsmear" and v == 0.05) or (k == "ljkeep" and v == 0.7) or (k == "ljboost" and v == 0.3) or (k == "ljlam" and v == 0.02) or (k == "ljtarget" and v == "laplace") or (k == "nocount" and v is False) or (k in ("ips", "ips2") and v == 0.0) or (k == "qg" and v == "") or (k == "ple" and v == 0) or (k == "sigreg" and v == 0.0) or (k == "field_mask" and v == 0.0) or (k == "field_loss" and v == 1.0) or (k == "flow_time" and v == "uniform") or (k == "sched" and v == "cos") or (k == "decay_frac" and v == 0.2) or (k == "branch_from" and v == ""))} | {"tag": tag}  # new options enter the config only when set, so older runs still resume
     if (sd / "config.json").exists() and json.loads((sd / "config.json").read_text()) != cfg:
         raise RuntimeError(f"[{tag}] config differs from the one on disk; use --suffix")
     (sd / "config.json").write_text(json.dumps(cfg, indent=1))
