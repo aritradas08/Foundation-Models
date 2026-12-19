@@ -1,5 +1,5 @@
 """Combined kernel test over several embeddings and kernel widths, fixed in advance (Grosso & Letizia 2408.12296;
-AutoSciDACT 2510.21935; MMD-FUSE 2306.08777). Each member is a joint kernel test (all coordinates, whitened on the SM
+AutoSciDACT 2510.21935; MMD-FUSE 2306.08777). Each member is a joint kernel test (all coordinates, each standardised on the SM
 reference) of one embedding at one kernel width. All members use the SAME reference, null and toy event draws (the
 embeddings are event-aligned). Each member statistic is turned into a continuous null p-value by a gamma fit to its own
 nulls; the combined statistic is the smallest p-value; its 1% false-alarm threshold comes from the null distribution of
