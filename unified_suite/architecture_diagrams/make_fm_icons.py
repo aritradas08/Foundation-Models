@@ -131,20 +131,20 @@ def icon_eval_pool() -> list[str]:
     """Disjoint evaluation split: 3 equal 500k SM pillars + proportionally scaled 94k HP and 100k HV bars (~1:5)."""
     out = []
     y0 = -0.32
-    sm_bars = [(-0.78, "colsup!72"), (-0.49, "colssl!72"), (-0.20, "tA!78")]
+    sm_bars = [(-0.82, "colsup!72"), (-0.55, "colssl!72"), (-0.28, "tA!78")]
     for x, col in sm_bars:
         out.append(f"\\fill[{col}, rounded corners=1pt] ({f(x)},{f(y0)}) rectangle ++(0.21,0.56);")
         out.append(f"\\draw[black!40, line width=0.3pt, rounded corners=1pt] ({f(x)},{f(y0)}) rectangle ++(0.21,0.56);")
     # Proportional heights: 94k/500k * 0.56 = 0.105; 100k/500k * 0.56 = 0.112
-    bsm_bars = [(0.18, 0.11, "colbsm!88", "HP"), (0.54, 0.12, "colae!88", "HV")]
+    bsm_bars = [(0.13, 0.11, "colbsm!88", "HP"), (0.58, 0.12, "colae!88", "HV")]
     for x, h, col, lbl in bsm_bars:
         out.append(f"\\fill[{col}, rounded corners=1pt] ({f(x)},{f(y0)}) rectangle ++(0.22,{f(h)});")
         out.append(f"\\draw[black!45, line width=0.35pt, rounded corners=1pt] ({f(x)},{f(y0)}) rectangle ++(0.22,{f(h)});")
-        out.append(f"\\node[annot, font=\\tiny, anchor=south] at ({f(x+0.11)},{f(y0+h+0.01)}) {{{lbl}}};")
-    out.append("\\draw[black!35, line width=0.4pt, dash pattern=on 1.4pt off 1.1pt] (0.09,-0.36) -- (0.09,0.32);")
-    out.append(f"\\draw[black!50, line width=0.45pt] (-0.84,{f(y0)}) -- (0.82,{f(y0)});")
-    out.append("\\node[annot, anchor=north] at (-0.38,-0.34) {SM};")
-    out.append("\\node[annot, text=colbsm!85!black, anchor=north] at (0.47,-0.34) {BSM};")
+        out.append(f"\\node[annot, anchor=south] at ({f(x+0.11)},{f(y0+h+0.02)}) {{{lbl}}};")
+    out.append("\\draw[black!35, line width=0.4pt, dash pattern=on 1.4pt off 1.1pt] (-0.02,-0.36) -- (-0.02,0.32);")
+    out.append(f"\\draw[black!50, line width=0.45pt] (-0.88,{f(y0)}) -- (0.86,{f(y0)});")
+    out.append("\\node[annot, anchor=north] at (-0.44,-0.34) {SM};")
+    out.append("\\node[annot, text=colbsm!85!black, anchor=north] at (0.46,-0.34) {BSM};")
     return out
 
 
