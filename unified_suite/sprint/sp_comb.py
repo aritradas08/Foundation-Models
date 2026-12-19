@@ -24,11 +24,11 @@ def main():
     fracs = [float(v) for v in a.fracs.split(",")]; embs = a.embs.split(","); sqs = [float(v) for v in a.sigma_qs.split(",")]
     key = f"comb_{a.name}{a.out_suffix}"; jp = SCORES / f"{key}.json"
     if jp.exists(): print(f"[{key}] exists, skipping"); return
-    names = label_names(); t0 = time.time(); lab0 = None
+    names = label_names(); base_names = dict(names); t0 = time.time(); lab0 = None
     T0, T1, members = [], [], []
     for e in embs:
         d = np.load(EMB / f"{e}.npz"); z = d["z"].astype(np.float32); lab = d["labels"]
-        if a.extra_npz_dir: z, lab = append_extra(a.extra_npz_dir, e, z, lab, names)
+        if a.extra_npz_dir: nm = dict(base_names); z, lab = append_extra(a.extra_npz_dir, e, z, lab, nm); names = nm  # same new labels for every member
         if lab0 is None: lab0 = lab
         assert np.array_equal(lab, lab0), f"{e} is not event-aligned with {embs[0]}"
         sig = dict(DEV_SIGNALS)
