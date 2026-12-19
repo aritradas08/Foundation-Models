@@ -10,6 +10,7 @@ import numpy as np, torch
 from scipy import stats
 from sp_common import EMB, SCORES, SM_LABELS, DEV_SIGNALS, label_names
 from sp_score import newton, rbf, f50
+from sp_minp import append_extra
 
 
 def main():
@@ -18,6 +19,7 @@ def main():
     ap.add_argument("--name", required=True); ap.add_argument("--nulls", type=int, default=1000); ap.add_argument("--toys", type=int, default=100)
     ap.add_argument("--fracs", default="0.001,0.0015,0.0025,0.005,0.01,0.02"); ap.add_argument("--lam", type=float, default=1e-6)
     ap.add_argument("--seed-offset", type=int, default=0); ap.add_argument("--signals", default=""); ap.add_argument("--out-suffix", default="")
+    ap.add_argument("--extra-npz-dir", default="", help="as in sp_minp.py: append rows of samples added after the cache was frozen")
     a = ap.parse_args(); dev = torch.device("cuda"); n_r, n_d, M = 500_000, 100_000, 708
     fracs = [float(v) for v in a.fracs.split(",")]; embs = a.embs.split(","); sqs = [float(v) for v in a.sigma_qs.split(",")]
     key = f"comb_{a.name}{a.out_suffix}"; jp = SCORES / f"{key}.json"
@@ -26,6 +28,7 @@ def main():
     T0, T1, members = [], [], []
     for e in embs:
         d = np.load(EMB / f"{e}.npz"); z = d["z"].astype(np.float32); lab = d["labels"]
+        if a.extra_npz_dir: z, lab = append_extra(a.extra_npz_dir, e, z, lab, names)
         if lab0 is None: lab0 = lab
         assert np.array_equal(lab, lab0), f"{e} is not event-aligned with {embs[0]}"
         sig = dict(DEV_SIGNALS)

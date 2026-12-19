@@ -10,18 +10,32 @@ from sp_common import EMB, SCORES, SM_LABELS, DEV_SIGNALS, EXTRA_BASE, label_nam
 from sp_score import newton, rbf, f50, PRACTICE
 
 
+def append_extra(dirname, emb, z, lab, names):
+    """Append the rows of samples added after the cache was frozen (sp_fresh_prep.py / sp_fresh_embed.py). Their labels must be new;
+    the SM rows and their order are unchanged, so reference, null and background draws are identical to a run without this option."""
+    from pathlib import Path
+    dd = Path(dirname); e = np.load(dd / f"{emb}.npz"); new = {int(k): v for k, v in json.loads((dd / "names.json").read_text()).items()}
+    assert not (set(np.unique(e["labels"]).tolist()) & set(np.unique(lab).tolist())), "extra rows reuse existing labels"
+    assert not (set(new) & set(names)) and set(np.unique(e["labels"]).tolist()) <= set(new), "extra labels clash with or are missing from names.json"
+    assert e["z"].shape[1] == z.shape[1], "extra rows have a different dimension"
+    names.update(new)
+    return np.concatenate([z, e["z"].astype(np.float32)]), np.concatenate([lab, e["labels"]])
+
+
 def main():
     ap = argparse.ArgumentParser(); ap.add_argument("--emb", required=True)
     ap.add_argument("--nulls", type=int, default=1000); ap.add_argument("--toys", type=int, default=100)
     ap.add_argument("--fracs", default="0.001,0.0015,0.0025,0.005,0.01,0.02"); ap.add_argument("--sigma-q", type=float, default=0.90)
     ap.add_argument("--lam", type=float, default=1e-6); ap.add_argument("--joint-only", action="store_true"); ap.add_argument("--pca", action="store_true"); ap.add_argument("--out-suffix", default=""); ap.add_argument("--seed-offset", type=int, default=0); ap.add_argument("--group", type=int, default=1); ap.add_argument("--pca-k", type=int, default=0)
     ap.add_argument("--signals", default="", help="comma-separated sample names to inject instead of the development signals (full fraction grid each)")
+    ap.add_argument("--extra-npz-dir", default="", help="directory with <emb>.npz (rows of samples added after the cache was frozen) and names.json; appended after the stored rows")
     a = ap.parse_args(); dev = torch.device("cuda"); n_r, n_d, M = 500_000, 100_000, 708
     fracs = [float(v) for v in a.fracs.split(",")]
     key = f"{a.emb}__minp{a.out_suffix}"; jp = SCORES / f"{key}.json"
     if jp.exists(): print(f"[{key}] exists, skipping"); return
     from sp_common import OLD_EMB
     d = np.load(EMB / f"{a.emb}.npz" if (EMB / f"{a.emb}.npz").exists() else OLD_EMB / f"{a.emb}.npz"); z = d["z"].astype(np.float32); lab = d["labels"]; names = label_names(); D = z.shape[1]
+    if a.extra_npz_dir: z, lab = append_extra(a.extra_npz_dir, a.emb, z, lab, names)
     sig = dict(DEV_SIGNALS); one_frac = {}
     if a.signals:  # e.g. held-back quirk points; no development or practice signals in this run
         want = a.signals.split(","); sig = {l: nm for l, nm in names.items() if nm in want}

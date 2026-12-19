@@ -39,6 +39,11 @@ def main():
 
     ev = load_events_v3(EVAL_PARQUET, max_tracks=MAX_T, sm_only=False)
     names = sorted(os.path.basename(f)[: -len("_pu0.parquet")] for f in glob.glob(str(DATASETS / "*_pu0.parquet")))
+    # samples added after the cache was frozen live in cache/<prefix>_names.json (sp_fresh_prep.py) and must not shift the frozen labels
+    for fn in glob.glob(str(CACHE / "*_names.json")):
+        if not fn.endswith("extras_names.json"): names = [n for n in names if n not in json.loads(open(fn).read()).values()]
+    if (CACHE / "extras_names.json").exists():
+        assert names == json.loads((CACHE / "extras_names.json").read_text()), "extra sample list differs from the frozen extras_names.json"
     raws, lens, labs = [], [], []
     for i, nme in enumerate(names):
         r, l = parquet_to_raw6(DATASETS / f"{nme}_pu0.parquet"); raws.append(r); lens.append(l); labs.append(np.full(len(l), EXTRA_BASE + i, np.int64))
