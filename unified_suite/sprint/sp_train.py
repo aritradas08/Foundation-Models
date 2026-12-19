@@ -109,7 +109,7 @@ class Task(nn.Module):
     def __init__(self, name, D, readout, stats, chw=None, wpow=1.0, vis=(0.3, 0.7)):
         super().__init__()
         self.name = name; self.D = D
-        self.enc = Enc(D, readout)  # built first: same (seed, D, readout) gives the same initial encoder for every task
+        self.enc = Enc(D, readout, in_dim=NF)  # built first: same (seed, D, readout) gives the same initial encoder for every task
         for k, v in stats.items():
             self.register_buffer(k, v)
         if name in ("mtp", "mtp_nll", "nllhist", "nlleflow"):
@@ -138,11 +138,11 @@ class Task(nn.Module):
             self.head = nn.Sequential(nn.Linear(6 + 32 + D, 256), nn.GELU(), nn.Linear(256, 256), nn.GELU(), nn.Linear(256, 256), nn.GELU(), nn.Linear(256, 6))
             self.zin = nn.Sequential(nn.Linear(D, 256), nn.GELU(), nn.Linear(256, 6 + 32 + D))  # FiLM-like additive conditioning on the decoder input
         elif name in ("msaj", "msajh", "msajd", "msajhd", "msajm"):  # joint set autoencoder: a transformer decoder sees the whole noisy track set at once (one flow time per event)
-            c = torch.tensor(chw if chw else [1.0] * 6); self.register_buffer("chw", c / c.mean())
+            c = torch.tensor(chw if chw else [1.0] * NF); self.register_buffer("chw", c / c.mean())
             self.nhead = mlp(D, 64, 1)
-            self.din = nn.Linear(6 + 32, 128); self.dz = nn.Sequential(nn.Linear(D, 256), nn.GELU(), nn.Linear(256, 128))
+            self.din = nn.Linear(NF + 32, 128); self.dz = nn.Sequential(nn.Linear(D, 256), nn.GELU(), nn.Linear(256, 128))
             dl = nn.TransformerEncoderLayer(d_model=128, nhead=8, dim_feedforward=512, dropout=0.0, activation="gelu", batch_first=True, norm_first=True)
-            self.dec = nn.TransformerEncoder(dl, num_layers=4, enable_nested_tensor=False); self.dout = nn.Linear(128, 6)
+            self.dec = nn.TransformerEncoder(dl, num_layers=4, enable_nested_tensor=False); self.dout = nn.Linear(128, NF)
             self.lead = nn.Parameter(torch.zeros(128))  # msajh: marks the pass that regenerates only the 8 leading-pT tracks
             if name == "msajm":
                 self.hidf = nn.Parameter(torch.zeros(128))  # msajm: marks the pass that regenerates the hidden tracks from the visible ones
@@ -177,7 +177,7 @@ class Task(nn.Module):
 
     @torch.no_grad()
     def jsample(self, z, m, steps=100, gen=None, lead=False):  # Euler integration of the joint flow from noise, for a given track mask
-        x = torch.randn(m.shape + (6,), device=z.device, generator=gen)
+        x = torch.randn(m.shape + (NF,), device=z.device, generator=gen)
         for k in range(steps):
             x = x + self.jvel(x, torch.full((z.shape[0], 1), k / steps, device=z.device), z, m, lead) / steps
         return x
@@ -374,6 +374,8 @@ class Task(nn.Module):
 
 NOCOUNT = False  # --nocount: joint autoencoders without the track-count regression
 LJ_DROP, LJ_SMEAR = 0.10, 0.05  # lejepa view strength (--ljdrop, --ljsmear)
+IPS2 = 0.0  # --ips2 S: append d0 and dz at a second scale S as track features 7 and 8 (encoder input and reconstruction target)
+NF = 6  # number of track features: 6, or 8 with --ips2
 IPS = 0.0  # --ips S: impact parameters as sign * log(1 + |x| / S mm) instead of sign * log(1 + |x| / 1 mm); resolves prompt tracks
 ETAC = False  # --etac: eta relative to the event's mean track eta (removes the longitudinal boost of the event)
 
@@ -386,6 +388,9 @@ def make_targets(xb, m):
     t = xb.clone(); t[..., 1] = torch.sign(dz) * torch.log1p(dz.abs() / (IPS if IPS > 0 else 1.0))
     if IPS > 0:
         d0 = torch.sign(xb[..., 0]) * torch.expm1(xb[..., 0].abs().clamp(max=20.0)); t[..., 0] = torch.sign(d0) * torch.log1p(d0.abs() / IPS)
+    if IPS2 > 0:
+        d0 = torch.sign(xb[..., 0]) * torch.expm1(xb[..., 0].abs().clamp(max=20.0))
+        t = torch.cat([t, (torch.sign(d0) * torch.log1p(d0.abs() / IPS2))[..., None], (torch.sign(dz) * torch.log1p(dz.abs() / IPS2))[..., None]], -1)
     if ETAC:
         mf = m.float(); t[..., 3] = (t[..., 3] - (t[..., 3] * mf).sum(1, keepdim=True) / mf.sum(1, keepdim=True).clamp(min=1.0)) * mf
     return t
@@ -427,14 +432,14 @@ def main():
     ap.add_argument("--epochs", type=int, default=20); ap.add_argument("--bs", type=int, default=512)
     ap.add_argument("--lr", type=float, default=5e-4); ap.add_argument("--max-events", type=int, default=0)
     ap.add_argument("--suffix", default=""); ap.add_argument("--no-extract", action="store_true"); ap.add_argument("--dzin", action="store_true")
-    ap.add_argument("--chw", default=""); ap.add_argument("--wpow", type=float, default=1.0); ap.add_argument("--vis", default=""); ap.add_argument("--etac", action="store_true"); ap.add_argument("--ljdrop", type=float, default=0.10); ap.add_argument("--ljsmear", type=float, default=0.05); ap.add_argument("--nocount", action="store_true"); ap.add_argument("--ips", type=float, default=0.0)  # msd/msdw options; --etac: event-centred eta
+    ap.add_argument("--chw", default=""); ap.add_argument("--wpow", type=float, default=1.0); ap.add_argument("--vis", default=""); ap.add_argument("--etac", action="store_true"); ap.add_argument("--ljdrop", type=float, default=0.10); ap.add_argument("--ljsmear", type=float, default=0.05); ap.add_argument("--nocount", action="store_true"); ap.add_argument("--ips", type=float, default=0.0); ap.add_argument("--ips2", type=float, default=0.0)  # msd/msdw options; --etac: event-centred eta
     a = ap.parse_args()
-    global ETAC, LJ_DROP, LJ_SMEAR, NOCOUNT, IPS; ETAC = a.etac; IPS = a.ips; NOCOUNT = a.nocount; LJ_DROP, LJ_SMEAR = a.ljdrop, a.ljsmear
+    global ETAC, LJ_DROP, LJ_SMEAR, NOCOUNT, IPS, IPS2, NF; ETAC = a.etac; IPS = a.ips; IPS2 = a.ips2; NF = 8 if a.ips2 > 0 else 6; assert not (a.ips2 > 0 and not a.dzin), "--ips2 needs --dzin"; NOCOUNT = a.nocount; LJ_DROP, LJ_SMEAR = a.ljdrop, a.ljsmear
     tag = f"{a.task}_{a.readout}_d{a.dim}_s{a.seed}{a.suffix}"
     if (EMB / f"{tag}.npz").exists():
         print(f"[{tag}] embedding exists, skipping", flush=True); return
     dev = torch.device("cuda"); sd = CKPT / tag; sd.mkdir(parents=True, exist_ok=True)
-    cfg = {k: v for k, v in vars(a).items() if not ((k in ("chw", "wpow", "vis") and v in ("", 1.0)) or (k == "etac" and v is False) or (k == "ljdrop" and v == 0.10) or (k == "ljsmear" and v == 0.05) or (k == "nocount" and v is False) or (k == "ips" and v == 0.0))} | {"tag": tag}  # new options enter the config only when set, so older runs still resume
+    cfg = {k: v for k, v in vars(a).items() if not ((k in ("chw", "wpow", "vis") and v in ("", 1.0)) or (k == "etac" and v is False) or (k == "ljdrop" and v == 0.10) or (k == "ljsmear" and v == 0.05) or (k == "nocount" and v is False) or (k in ("ips", "ips2") and v == 0.0))} | {"tag": tag}  # new options enter the config only when set, so older runs still resume
     if (sd / "config.json").exists() and json.loads((sd / "config.json").read_text()) != cfg:
         raise RuntimeError(f"[{tag}] config differs from the one on disk; use --suffix")
     (sd / "config.json").write_text(json.dumps(cfg, indent=1))
@@ -544,7 +549,7 @@ def main():
     prov = cfg | {"family": a.task, "selected": "best_val" if use_best else "last", "best_val": best, "final": hist[-1] if hist else None}
     twin = f"untrained_{a.readout}_d{a.dim}_s{a.seed}" + ("_dz" if a.dzin else "")
     if not (EMB / f"{twin}.npz").exists():
-        e0 = Enc(a.dim, a.readout).to(dev); e0.load_state_dict(init_state)
+        e0 = Enc(a.dim, a.readout, in_dim=NF).to(dev); e0.load_state_dict(init_state)
         save_embedding(twin, extract(e0, x_all, len_all, mean, std, dev, prep=prep if a.dzin else None), lab_all, len_all, {"family": "untrained", "dim": a.dim, "readout": a.readout, "seed": a.seed})
     if a.epochs > 0:
         save_embedding(tag, extract(model.enc, x_all, len_all, mean, std, dev, prep=prep if a.dzin else None), lab_all, len_all, prov)
