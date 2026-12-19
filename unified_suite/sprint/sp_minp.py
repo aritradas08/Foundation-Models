@@ -26,7 +26,7 @@ def main():
     ap = argparse.ArgumentParser(); ap.add_argument("--emb", required=True)
     ap.add_argument("--nulls", type=int, default=1000); ap.add_argument("--toys", type=int, default=100)
     ap.add_argument("--fracs", default="0.001,0.0015,0.0025,0.005,0.01,0.02"); ap.add_argument("--sigma-q", type=float, default=0.90)
-    ap.add_argument("--lam", type=float, default=1e-6); ap.add_argument("--joint-only", action="store_true"); ap.add_argument("--pca", action="store_true"); ap.add_argument("--out-suffix", default=""); ap.add_argument("--seed-offset", type=int, default=0); ap.add_argument("--group", type=int, default=1); ap.add_argument("--pca-k", type=int, default=0)
+    ap.add_argument("--lam", type=float, default=1e-6); ap.add_argument("--joint-only", action="store_true"); ap.add_argument("--pca", action="store_true"); ap.add_argument("--out-suffix", default=""); ap.add_argument("--seed-offset", type=int, default=0); ap.add_argument("--group", type=int, default=1); ap.add_argument("--pca-k", type=int, default=0); ap.add_argument("--ref-gauss", action="store_true", help="per-coordinate rank-Gauss transform fitted on the SM reference sample of each draw")
     ap.add_argument("--signals", default="", help="comma-separated sample names to inject instead of the development signals (full fraction grid each)")
     ap.add_argument("--extra-npz-dir", default="", help="directory with <emb>.npz (rows of samples added after the cache was frozen) and names.json; appended after the stored rows")
     a = ap.parse_args(); dev = torch.device("cuda"); n_r, n_d, M = 500_000, 100_000, 708
@@ -55,6 +55,16 @@ def main():
         rng = np.random.default_rng(42 + a.seed_offset); perm = rng.permutation(len(zb)); ir, ip = perm[:n_r], perm[n_r:]
         mu, sd = zb[ir].mean(0), zb[ir].std(0); sd[sd < 1e-8] = 1.0
         tf = lambda v: ((v - mu) / sd)[:, cols].astype(np.float32)
+        if a.ref_gauss:  # rank-Gauss each coordinate on the SM reference sample only; linear continuation beyond its 0.01%/99.99% quantiles
+            from scipy.stats import norm
+            pq = np.linspace(1e-4, 1 - 1e-4, 2001); gq = norm.ppf(pq); kn = np.quantile(zb[ir], pq, axis=0)
+            def tf(v, kn=kn, gq=gq):
+                v = v[:, cols].astype(np.float64); out = np.empty_like(v)
+                for j, c in enumerate(cols):
+                    k = np.maximum.accumulate(kn[:, c] + 1e-12 * np.arange(len(gq))); x = v[:, j]
+                    lo_s = (gq[20] - gq[0]) / max(k[20] - k[0], 1e-12); hi_s = (gq[-1] - gq[-21]) / max(k[-1] - k[-21], 1e-12)
+                    out[:, j] = np.where(x < k[0], gq[0] + (x - k[0]) * lo_s, np.where(x > k[-1], gq[-1] + (x - k[-1]) * hi_s, np.interp(x, k, gq)))
+                return out.astype(np.float32)
         ref = tf(zb[ir]); pool = tf(zb[ip]); n_pool = len(pool)
         cen = ref[rng.choice(n_r, size=M, replace=False)].copy(); sub = torch.from_numpy(ref[rng.choice(n_r, size=2500, replace=False)]).to(dev)
         dd = torch.cdist(sub, sub); sigma = max(float(torch.quantile(dd[dd > 0][:: 2], a.sigma_q)), 1e-3)

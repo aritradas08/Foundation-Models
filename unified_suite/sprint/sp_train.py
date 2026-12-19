@@ -159,6 +159,7 @@ class Task(nn.Module):
             self.zin = nn.Sequential(nn.Linear(D, 256), nn.GELU(), nn.Linear(256, 6 + 32 + D))  # FiLM-like additive conditioning on the decoder input
         elif name in ("msaj", "msajh", "msajd", "msajhd", "msajm"):  # joint set autoencoder: a transformer decoder sees the whole noisy track set at once (one flow time per event)
             c = torch.tensor(chw if chw else [1.0] * NF); self.register_buffer("chw", c / c.mean())
+            if BALANCE: self.register_buffer("bal", torch.zeros(NF))  # only with --balance, so older checkpoints load unchanged
             self.nhead = mlp(D, 64, 1)
             self.din = nn.Linear(NF + 32, 128); self.dz = nn.Sequential(nn.Linear(D, 256), nn.GELU(), nn.Linear(256, 128))
             dl = nn.TransformerEncoderLayer(d_model=128, nhead=8, dim_feedforward=512, dropout=0.0, activation="gelu", batch_first=True, norm_first=True)
@@ -324,7 +325,14 @@ class Task(nn.Module):
                 x0 = torch.randn(tgt.shape, device=dev, generator=gen); tt = rnd((B, 1), dev, gen)
                 if FTIME == "beta12": tt = 1 - torch.sqrt(tt)  # --flow-time beta12: Beta(1,2), more noise-dominated flow times
                 xt = (1 - tt[..., None]) * x0 + tt[..., None] * tgt
-                se = ((self.jvel(xt, tt, zz, mm, lead) - (tgt - x0)) ** 2 * self.chw).mean(-1)
+                r2 = (self.jvel(xt, tt, zz, mm, lead) - (tgt - x0)) ** 2
+                if BALANCE:  # --balance: channel weights inversely proportional to a running mean of each channel's loss, mean 1, within [0.5, 2]
+                    with torch.no_grad():
+                        pc = (r2.float() * mm[..., None].float()).sum((0, 1)) / mm.float().sum().clamp(min=1.0)
+                        if self.training: self.bal.mul_(0.99).add_(0.01 * pc) if self.bal.sum() > 0 else self.bal.copy_(pc)
+                        w = 1.0 / self.bal.clamp(min=1e-6); w = (w / w.mean()).clamp(0.5, 2.0); w = w / w.mean()
+                    r2 = r2 * w
+                se = (r2 * self.chw).mean(-1)
                 return (se * mm.float()).sum() / mm.float().sum().clamp(min=1.0)
             se = jl(m, False)
             if FMASK > 0:  # --field-mask p: hide one property group (d0, dz, pT, eta, phi) on a fraction p of the tracks; the decoder
@@ -429,6 +437,7 @@ class Task(nn.Module):
 
 
 FMASK, FLOSS, FTIME = 0.0, 1.0, "uniform"  # --field-mask, --field-loss, --flow-time
+BALANCE = False  # --balance: running inverse-loss channel weights in the joint flow-matching loss
 SIGLAM = 0.0  # --sigreg L: add L * SIGReg(z) to the joint autoencoder losses
 NOCOUNT = False  # --nocount: joint autoencoders without the track-count regression
 LJ_DROP, LJ_SMEAR = 0.10, 0.05  # lejepa view strength (--ljdrop, --ljsmear)
@@ -500,14 +509,14 @@ def main():
     ap.add_argument("--epochs", type=int, default=20); ap.add_argument("--bs", type=int, default=512)
     ap.add_argument("--lr", type=float, default=5e-4); ap.add_argument("--max-events", type=int, default=0)
     ap.add_argument("--suffix", default=""); ap.add_argument("--no-extract", action="store_true"); ap.add_argument("--dzin", action="store_true")
-    ap.add_argument("--chw", default=""); ap.add_argument("--wpow", type=float, default=1.0); ap.add_argument("--vis", default=""); ap.add_argument("--etac", action="store_true"); ap.add_argument("--ljdrop", type=float, default=0.10); ap.add_argument("--ljsmear", type=float, default=0.05); ap.add_argument("--ljkeep", type=float, default=0.7); ap.add_argument("--ljboost", type=float, default=0.3); ap.add_argument("--ljlam", type=float, default=0.02); ap.add_argument("--ljtarget", default="laplace"); ap.add_argument("--nocount", action="store_true"); ap.add_argument("--ips", type=float, default=0.0); ap.add_argument("--ips2", type=float, default=0.0); ap.add_argument("--sigreg", type=float, default=0.0); ap.add_argument("--field-mask", type=float, default=0.0); ap.add_argument("--field-loss", type=float, default=1.0); ap.add_argument("--flow-time", default="uniform"); ap.add_argument("--sched", default="cos"); ap.add_argument("--decay-frac", type=float, default=0.2); ap.add_argument("--branch-from", default=""); ap.add_argument("--qg", default=""); ap.add_argument("--ple", type=int, default=0)  # msd/msdw options; --etac: event-centred eta
+    ap.add_argument("--chw", default=""); ap.add_argument("--wpow", type=float, default=1.0); ap.add_argument("--vis", default=""); ap.add_argument("--etac", action="store_true"); ap.add_argument("--ljdrop", type=float, default=0.10); ap.add_argument("--ljsmear", type=float, default=0.05); ap.add_argument("--ljkeep", type=float, default=0.7); ap.add_argument("--ljboost", type=float, default=0.3); ap.add_argument("--ljlam", type=float, default=0.02); ap.add_argument("--ljtarget", default="laplace"); ap.add_argument("--nocount", action="store_true"); ap.add_argument("--ips", type=float, default=0.0); ap.add_argument("--ips2", type=float, default=0.0); ap.add_argument("--sigreg", type=float, default=0.0); ap.add_argument("--field-mask", type=float, default=0.0); ap.add_argument("--field-loss", type=float, default=1.0); ap.add_argument("--flow-time", default="uniform"); ap.add_argument("--sched", default="cos"); ap.add_argument("--decay-frac", type=float, default=0.2); ap.add_argument("--branch-from", default=""); ap.add_argument("--qg", default=""); ap.add_argument("--ple", type=int, default=0); ap.add_argument("--balance", action="store_true")  # msd/msdw options; --etac: event-centred eta
     a = ap.parse_args()
-    global ETAC, LJ_DROP, LJ_SMEAR, NOCOUNT, IPS, IPS2, NF, QG_COLS, PLE, SIGLAM, FMASK, FLOSS, FTIME; SIGLAM = a.sigreg; FMASK, FLOSS, FTIME = a.field_mask, a.field_loss, a.flow_time; assert not (FMASK > 0 and a.ips2 > 0), "--field-mask assumes six target columns"; QG_COLS = [int(c) for c in a.qg.split(",")] if a.qg else []; PLE = a.ple; assert 2 not in QG_COLS, "column 2 (ln pT) gives the ptw readout its weights"; assert not ((QG_COLS or PLE) and not a.dzin), "--qg/--ple need --dzin"; ETAC = a.etac; IPS = a.ips; IPS2 = a.ips2; NF = 8 if a.ips2 > 0 else 6; assert not (a.ips2 > 0 and not a.dzin), "--ips2 needs --dzin"; NOCOUNT = a.nocount; LJ_DROP, LJ_SMEAR = a.ljdrop, a.ljsmear; global LJ_KEEP, LJ_BOOST, LJ_LAM, LJ_TARGET; LJ_KEEP, LJ_BOOST, LJ_LAM, LJ_TARGET = a.ljkeep, a.ljboost, a.ljlam, a.ljtarget
+    global ETAC, LJ_DROP, LJ_SMEAR, NOCOUNT, IPS, IPS2, NF, QG_COLS, PLE, SIGLAM, FMASK, FLOSS, FTIME; SIGLAM = a.sigreg; FMASK, FLOSS, FTIME = a.field_mask, a.field_loss, a.flow_time; assert not (FMASK > 0 and a.ips2 > 0), "--field-mask assumes six target columns"; QG_COLS = [int(c) for c in a.qg.split(",")] if a.qg else []; PLE = a.ple; assert 2 not in QG_COLS, "column 2 (ln pT) gives the ptw readout its weights"; assert not ((QG_COLS or PLE) and not a.dzin), "--qg/--ple need --dzin"; ETAC = a.etac; IPS = a.ips; IPS2 = a.ips2; NF = 8 if a.ips2 > 0 else 6; assert not (a.ips2 > 0 and not a.dzin), "--ips2 needs --dzin"; NOCOUNT = a.nocount; LJ_DROP, LJ_SMEAR = a.ljdrop, a.ljsmear; global BALANCE; BALANCE = a.balance; global LJ_KEEP, LJ_BOOST, LJ_LAM, LJ_TARGET; LJ_KEEP, LJ_BOOST, LJ_LAM, LJ_TARGET = a.ljkeep, a.ljboost, a.ljlam, a.ljtarget
     tag = f"{a.task}_{a.readout}_d{a.dim}_s{a.seed}{a.suffix}"
     if (EMB / f"{tag}.npz").exists():
         print(f"[{tag}] embedding exists, skipping", flush=True); return
     dev = torch.device("cuda"); sd = CKPT / tag; sd.mkdir(parents=True, exist_ok=True)
-    cfg = {k: v for k, v in vars(a).items() if not ((k in ("chw", "wpow", "vis") and v in ("", 1.0)) or (k == "etac" and v is False) or (k == "ljdrop" and v == 0.10) or (k == "ljsmear" and v == 0.05) or (k == "ljkeep" and v == 0.7) or (k == "ljboost" and v == 0.3) or (k == "ljlam" and v == 0.02) or (k == "ljtarget" and v == "laplace") or (k == "nocount" and v is False) or (k in ("ips", "ips2") and v == 0.0) or (k == "qg" and v == "") or (k == "ple" and v == 0) or (k == "sigreg" and v == 0.0) or (k == "field_mask" and v == 0.0) or (k == "field_loss" and v == 1.0) or (k == "flow_time" and v == "uniform") or (k == "sched" and v == "cos") or (k == "decay_frac" and v == 0.2) or (k == "branch_from" and v == ""))} | {"tag": tag}  # new options enter the config only when set, so older runs still resume
+    cfg = {k: v for k, v in vars(a).items() if not ((k in ("chw", "wpow", "vis") and v in ("", 1.0)) or (k == "etac" and v is False) or (k == "ljdrop" and v == 0.10) or (k == "ljsmear" and v == 0.05) or (k == "ljkeep" and v == 0.7) or (k == "ljboost" and v == 0.3) or (k == "ljlam" and v == 0.02) or (k == "ljtarget" and v == "laplace") or (k == "nocount" and v is False) or (k in ("ips", "ips2") and v == 0.0) or (k == "qg" and v == "") or (k == "ple" and v == 0) or (k == "sigreg" and v == 0.0) or (k == "field_mask" and v == 0.0) or (k == "field_loss" and v == 1.0) or (k == "flow_time" and v == "uniform") or (k == "sched" and v == "cos") or (k == "decay_frac" and v == 0.2) or (k == "branch_from" and v == "") or (k == "balance" and v is False))} | {"tag": tag}  # new options enter the config only when set, so older runs still resume
     if (sd / "config.json").exists() and json.loads((sd / "config.json").read_text()) != cfg:
         raise RuntimeError(f"[{tag}] config differs from the one on disk; use --suffix")
     (sd / "config.json").write_text(json.dumps(cfg, indent=1))
