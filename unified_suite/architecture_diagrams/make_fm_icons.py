@@ -355,6 +355,67 @@ def icon_encoder_transf_mlp() -> list[str]:
     return out
 
 
+def icon_masked_tracks() -> list[str]:
+    """Shared-encoder input: all tracks of the event, or a random 30-70% kept (hidden tracks dashed)."""
+    out = []
+    vx, vy = -0.72, 0.04
+    tracks = [  # (end angle deg, curvature, colour, kept)
+        (40, 0.10, "tA", True), (24, -0.08, "tB", False), (8, 0.06, "tC", True),
+        (-8, -0.10, "colbsm", False), (-24, 0.08, "tA", True), (-38, -0.06, "tB", False),
+    ]
+    for ang, curv, col, kept in tracks:
+        a = math.radians(ang)
+        L = 0.80
+        pm = (vx + 0.5 * L * math.cos(a - curv), vy + 0.5 * L * math.sin(a - curv))
+        pe = (vx + L * math.cos(a), vy + L * math.sin(a))
+        if kept:
+            out.append(smooth([(vx, vy), pm, pe], f"{col}, line width=1.0pt"))
+            out.append(dot(pe[0], pe[1], col, r=0.036))
+        else:
+            out.append(smooth([(vx, vy), pm, pe], "black!32, line width=0.65pt, dash pattern=on 1.4pt off 1.1pt"))
+            out.append(hollow(pe[0], pe[1], "black!45", r=0.036))
+    out.append(f"\\fill[black!80] ({f(vx)},{f(vy)}) circle (0.034);")
+    out.append("\\node[annot, font=\\tiny, anchor=west, text=black!70, align=left] at (0.22,0.40) {kept};")
+    out.append("\\node[annot, font=\\tiny, anchor=west, text=black!55, align=left] at (0.22,-0.34) {hidden};")
+    return out
+
+
+def icon_set_transformer_pooled() -> list[str]:
+    """Shared set transformer: track outputs pooled (mean, max, pT-weighted mean, ln N) and mapped linearly to z."""
+    out = []
+    toks = [
+        (-0.60, -0.36, "tA"), (-0.31, -0.46, "bg"), (-0.06, -0.32, "tB"),
+        (0.24, -0.48, "tC"), (0.54, -0.34, "colbsm"), (-0.44, -0.16, "tB"), (0.40, -0.14, "tA"),
+    ]
+    for i in range(len(toks)):
+        for j in range(i + 1, len(toks)):
+            if abs(i - j) <= 2:
+                out.append(poly([(toks[i][0], toks[i][1]), (toks[j][0], toks[j][1])], "black!14, line width=0.35pt"))
+    for tx, ty, col in toks:
+        out.append(poly([(tx, ty), (tx * 0.55, 0.10)], "black!40, line width=0.5pt"))
+        out.append(dot(tx, ty, col, r=0.052))
+    out.append("\\fill[white] (-1.06,0.10) rectangle (1.06,0.54);")
+    out.append("\\draw[colsfm!85!black, line width=0.7pt, fill=colsfm!10, rounded corners=1.5pt] (-1.06,0.10) rectangle (1.06,0.54);")
+    out.append("\\node[annot, font=\\tiny, text=black!80, align=center] at (0,0.32) {mean, max,\\\\$p_T$-weighted mean};")
+    return out
+
+
+def icon_set_fm_decoder() -> list[str]:
+    """Set flow-matching decoder: noisy track set carried to the generated track set by a learned velocity field."""
+    rng = random.Random(7)
+    out = []
+    targets = [(0.30, 0.22, "tA"), (0.52, 0.06, "tB"), (0.70, 0.26, "tC"), (0.38, -0.16, "colbsm"), (0.66, -0.22, "tA")]
+    for tx, ty, col in targets:
+        nx, ny = -0.62 + rng.uniform(-0.12, 0.12), ty * 0.9 + rng.uniform(-0.12, 0.12)
+        out.append(f"\\draw[black!45, line width=0.55pt, -{{Latex[length=1.0mm, width=0.9mm]}}] "
+                   f"({f(nx + 0.07)},{f(ny)}) to[bend left=10] ({f(tx - 0.08)},{f(ty)});")
+        out.append(f"\\fill[black!35] ({f(nx)},{f(ny)}) circle (0.036);")
+        out.append(dot(tx, ty, col, r=0.045))
+    out.append("\\node[annot, font=\\tiny, anchor=north] at (-0.62,-0.33) {noise};")
+    out.append("\\node[annot, font=\\tiny, anchor=north] at (0.50,-0.33) {tracks};")
+    return out
+
+
 def icon_embedding_vec(accent: str = "colssl") -> list[str]:
     """Compact D-dimensional event embedding vector z in R^D (the kept downstream representation)."""
     vals = [0.85, 0.30, 0.65, 0.15, 0.92, 0.48, 0.74, 0.22]
@@ -598,6 +659,10 @@ ICONS = {
     "IconEmbedSSL": icon_embedding_vec("colssl"),
     "IconEmbedTok": icon_embedding_vec("colvq"),
     "IconEmbedAE": icon_embedding_vec("colae"),
+    "IconEmbedSFM": icon_embedding_vec("colsfm"),
+    "IconMaskedTracks": icon_masked_tracks(),
+    "IconSetTransformerPooled": icon_set_transformer_pooled(),
+    "IconSetFMDecoder": icon_set_fm_decoder(),
     "IconHypersphereInfoNCE": icon_hypersphere_infonce(),
     "IconSummaryMSE": icon_summary_mse(),
     "IconNPLMSamples": icon_nplm_samples(),

@@ -10,6 +10,7 @@
 \definecolor{colsup}{HTML}{0072B2}      % Supervised / Reference (deep blue)
 \definecolor{colae}{HTML}{7570B3}       % Summary Autoencoder (purple)
 \definecolor{colbsm}{HTML}{D55E00}      % Displaced BSM / Signal (vermilion)
+\definecolor{colsfm}{HTML}{2F6F9F}      % Shared encoder: set flow matching, masked set diffusion, JEPA (steel blue)
 \definecolor{colneutral}{HTML}{5C6470}  % Shared / Neutral dark slate
 \definecolor{colfaded}{HTML}{9AA0A8}    % Discarded / Training-only frame
 
@@ -49,7 +50,7 @@
   \node[stage=#4] (#2) at (#3) {};
   \node[stagetitle] at ($(#2.north)+(0,-0.08)$) {#5};
   \begin{scope}[shift={($(#2.center)+(0,-0.22)$)}, scale=#1] #6 \end{scope}
-  \node[annot, anchor=south] at ($(#2.south)+(0,0.08)$) {#7};
+  \node[annot, anchor=south, align=center] at ($(#2.south)+(0,0.08)$) {#7};
 }
 
 % Highlighted kept-representation card (thicker border + slightly richer tint)
@@ -57,7 +58,7 @@
   \node[stagekept=#4] (#2) at (#3) {};
   \node[stagetitle, font=\small\bfseries, text=#4!85!black] at ($(#2.north)+(0,-0.08)$) {#5};
   \begin{scope}[shift={($(#2.center)+(0,-0.22)$)}, scale=#1] #6 \end{scope}
-  \node[annot, anchor=south, text=#4!80!black] at ($(#2.south)+(0,0.08)$) {#7};
+  \node[annot, anchor=south, align=center, text=#4!80!black] at ($(#2.south)+(0,0.08)$) {#7};
 }
 
 % Training-only / discarded stage card (dashed border)
@@ -65,7 +66,7 @@
   \node[stagedisc=#4] (#2) at (#3) {};
   \node[stagetitle, text=black!75] at ($(#2.north)+(0,-0.08)$) {#5};
   \begin{scope}[shift={($(#2.center)+(0,-0.22)$)}, scale=#1] #6 \end{scope}
-  \node[annot, anchor=south, text=black!58] at ($(#2.south)+(0,0.08)$) {#7};
+  \node[annot, anchor=south, align=center, text=black!58] at ($(#2.south)+(0,0.08)$) {#7};
 }
 
 % Stacked multi-layer card (e.g. 8-layer Set Transformer)
@@ -76,7 +77,7 @@
   \draw[#4, rounded corners=5pt, line width=0.8pt] (#2.south west) rectangle (#2.north east);
   \node[stagetitle] at ($(#2.north)+(0,-0.08)$) {#5};
   \begin{scope}[shift={($(#2.center)+(0,-0.22)$)}, scale=#1] #6 \end{scope}
-  \node[annot, anchor=south] at ($(#2.south)+(0,0.08)$) {#7};
+  \node[annot, anchor=south, align=center] at ($(#2.south)+(0,0.08)$) {#7};
 }
 
 \newcommand{\flowcount}[5]{%
