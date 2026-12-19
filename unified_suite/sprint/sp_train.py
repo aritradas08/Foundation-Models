@@ -30,10 +30,13 @@ HIST_Q = [.005, .01, .025, .05, .1, .2, .3, .4, .5, .6, .7, .8, .9, .95, .975, .
 class Enc(nn.Module):
     """Same 8-layer, 8-head, width-64 pre-LN set transformer as the paper. readout: 'cls' (paper) or 'mmc' (mean, max, log count)."""
 
-    def __init__(self, latent_dim: int, readout: str = "mmc", in_dim: int = 6, md: int = 64):
+    def __init__(self, latent_dim: int, readout: str = "mmc", in_dim: int = 6, md: int = 64, ple: int = 0):
         super().__init__()
-        self.readout = readout
-        self.input_proj = nn.Linear(in_dim, md)
+        self.readout = readout; self.ple = ple
+        # ple > 0: piecewise-linear encoding of every input feature over ple quantile bins (Gorishniy et al. 2022), next to the raw value
+        self.input_proj = nn.Linear(in_dim * (1 + ple), md)
+        if ple:
+            self.register_buffer("ple_edges", torch.linspace(-2, 2, ple + 1).repeat(in_dim, 1))
         self.cls_token = nn.Parameter(torch.randn(1, 1, md) * 0.02)
         layer = nn.TransformerEncoderLayer(d_model=md, nhead=8, dim_feedforward=256, dropout=0.025, activation="gelu", batch_first=True, norm_first=True)
         self.transformer = nn.TransformerEncoder(layer, num_layers=8, enable_nested_tensor=False)
@@ -50,7 +53,11 @@ class Enc(nn.Module):
 
     def forward(self, x, mask):
         B = x.shape[0]
-        h = torch.cat([self.cls_token.expand(B, 1, -1), self.input_proj(x)], 1)
+        xin = x
+        if self.ple:
+            e = self.ple_edges; w = (e[:, 1:] - e[:, :-1]).clamp(min=1e-6)
+            xin = torch.cat([x, ((x[..., None] - e[:, :-1]) / w).clamp(0.0, 1.0).flatten(-2) * mask[..., None]], -1)
+        h = torch.cat([self.cls_token.expand(B, 1, -1), self.input_proj(xin)], 1)
         pad = ~torch.cat([torch.ones((B, 1), dtype=torch.bool, device=mask.device), mask], 1)
         h = self.transformer(h, src_key_padding_mask=pad)
         if self.readout == "cls":
@@ -109,7 +116,7 @@ class Task(nn.Module):
     def __init__(self, name, D, readout, stats, chw=None, wpow=1.0, vis=(0.3, 0.7)):
         super().__init__()
         self.name = name; self.D = D
-        self.enc = Enc(D, readout, in_dim=NF)  # built first: same (seed, D, readout) gives the same initial encoder for every task
+        self.enc = Enc(D, readout, in_dim=NF, ple=PLE)  # built first: same (seed, D, readout) gives the same initial encoder for every task
         for k, v in stats.items():
             self.register_buffer(k, v)
         if name in ("mtp", "mtp_nll", "nllhist", "nlleflow"):
@@ -375,6 +382,9 @@ class Task(nn.Module):
 NOCOUNT = False  # --nocount: joint autoencoders without the track-count regression
 LJ_DROP, LJ_SMEAR = 0.10, 0.05  # lejepa view strength (--ljdrop, --ljsmear)
 IPS2 = 0.0  # --ips2 S: append d0 and dz at a second scale S as track features 7 and 8 (encoder input and reconstruction target)
+QG_COLS = []  # --qg "0,1": these target columns pass through a rank-Gauss (quantile) transform fitted on training tracks
+QG_TAB = None  # (knots (C, Q), Gaussian values (Q,)) once fitted
+PLE = 0  # --ple K: piecewise-linear encoding of the encoder inputs over K quantile bins
 NF = 6  # number of track features: 6, or 8 with --ips2
 IPS = 0.0  # --ips S: impact parameters as sign * log(1 + |x| / S mm) instead of sign * log(1 + |x| / 1 mm); resolves prompt tracks
 ETAC = False  # --etac: eta relative to the event's mean track eta (removes the longitudinal boost of the event)
@@ -391,6 +401,12 @@ def make_targets(xb, m):
     if IPS2 > 0:
         d0 = torch.sign(xb[..., 0]) * torch.expm1(xb[..., 0].abs().clamp(max=20.0))
         t = torch.cat([t, (torch.sign(d0) * torch.log1p(d0.abs() / IPS2))[..., None], (torch.sign(dz) * torch.log1p(dz.abs() / IPS2))[..., None]], -1)
+    if QG_TAB is not None:
+        kn, gv = QG_TAB
+        for j, c in enumerate(QG_COLS):
+            v = t[..., c].contiguous(); k = kn[j]; i = torch.searchsorted(k, v).clamp(1, k.numel() - 1)
+            lo, hi = k[i - 1], k[i]; f = ((v - lo) / (hi - lo).clamp(min=1e-9)).clamp(0.0, 1.0)
+            t[..., c] = gv[i - 1] + f * (gv[i] - gv[i - 1])
     if ETAC:
         mf = m.float(); t[..., 3] = (t[..., 3] - (t[..., 3] * mf).sum(1, keepdim=True) / mf.sum(1, keepdim=True).clamp(min=1.0)) * mf
     return t
@@ -432,14 +448,14 @@ def main():
     ap.add_argument("--epochs", type=int, default=20); ap.add_argument("--bs", type=int, default=512)
     ap.add_argument("--lr", type=float, default=5e-4); ap.add_argument("--max-events", type=int, default=0)
     ap.add_argument("--suffix", default=""); ap.add_argument("--no-extract", action="store_true"); ap.add_argument("--dzin", action="store_true")
-    ap.add_argument("--chw", default=""); ap.add_argument("--wpow", type=float, default=1.0); ap.add_argument("--vis", default=""); ap.add_argument("--etac", action="store_true"); ap.add_argument("--ljdrop", type=float, default=0.10); ap.add_argument("--ljsmear", type=float, default=0.05); ap.add_argument("--nocount", action="store_true"); ap.add_argument("--ips", type=float, default=0.0); ap.add_argument("--ips2", type=float, default=0.0)  # msd/msdw options; --etac: event-centred eta
+    ap.add_argument("--chw", default=""); ap.add_argument("--wpow", type=float, default=1.0); ap.add_argument("--vis", default=""); ap.add_argument("--etac", action="store_true"); ap.add_argument("--ljdrop", type=float, default=0.10); ap.add_argument("--ljsmear", type=float, default=0.05); ap.add_argument("--nocount", action="store_true"); ap.add_argument("--ips", type=float, default=0.0); ap.add_argument("--ips2", type=float, default=0.0); ap.add_argument("--qg", default=""); ap.add_argument("--ple", type=int, default=0)  # msd/msdw options; --etac: event-centred eta
     a = ap.parse_args()
-    global ETAC, LJ_DROP, LJ_SMEAR, NOCOUNT, IPS, IPS2, NF; ETAC = a.etac; IPS = a.ips; IPS2 = a.ips2; NF = 8 if a.ips2 > 0 else 6; assert not (a.ips2 > 0 and not a.dzin), "--ips2 needs --dzin"; NOCOUNT = a.nocount; LJ_DROP, LJ_SMEAR = a.ljdrop, a.ljsmear
+    global ETAC, LJ_DROP, LJ_SMEAR, NOCOUNT, IPS, IPS2, NF, QG_COLS, PLE; QG_COLS = [int(c) for c in a.qg.split(",")] if a.qg else []; PLE = a.ple; assert 2 not in QG_COLS, "column 2 (ln pT) gives the ptw readout its weights"; assert not ((QG_COLS or PLE) and not a.dzin), "--qg/--ple need --dzin"; ETAC = a.etac; IPS = a.ips; IPS2 = a.ips2; NF = 8 if a.ips2 > 0 else 6; assert not (a.ips2 > 0 and not a.dzin), "--ips2 needs --dzin"; NOCOUNT = a.nocount; LJ_DROP, LJ_SMEAR = a.ljdrop, a.ljsmear
     tag = f"{a.task}_{a.readout}_d{a.dim}_s{a.seed}{a.suffix}"
     if (EMB / f"{tag}.npz").exists():
         print(f"[{tag}] embedding exists, skipping", flush=True); return
     dev = torch.device("cuda"); sd = CKPT / tag; sd.mkdir(parents=True, exist_ok=True)
-    cfg = {k: v for k, v in vars(a).items() if not ((k in ("chw", "wpow", "vis") and v in ("", 1.0)) or (k == "etac" and v is False) or (k == "ljdrop" and v == 0.10) or (k == "ljsmear" and v == 0.05) or (k == "nocount" and v is False) or (k in ("ips", "ips2") and v == 0.0))} | {"tag": tag}  # new options enter the config only when set, so older runs still resume
+    cfg = {k: v for k, v in vars(a).items() if not ((k in ("chw", "wpow", "vis") and v in ("", 1.0)) or (k == "etac" and v is False) or (k == "ljdrop" and v == 0.10) or (k == "ljsmear" and v == 0.05) or (k == "nocount" and v is False) or (k in ("ips", "ips2") and v == 0.0) or (k == "qg" and v == "") or (k == "ple" and v == 0))} | {"tag": tag}  # new options enter the config only when set, so older runs still resume
     if (sd / "config.json").exists() and json.loads((sd / "config.json").read_text()) != cfg:
         raise RuntimeError(f"[{tag}] config differs from the one on disk; use --suffix")
     (sd / "config.json").write_text(json.dumps(cfg, indent=1))
@@ -464,15 +480,25 @@ def main():
 
     # target statistics from the first 100k training events (fixed, stored with the model)
     xs0, t0, m0 = batch(tr_idx[:100_000].sort().values)
+    if QG_COLS:  # fit the quantile tables on these tracks, then rebuild the targets with them
+        global QG_TAB
+        pq = torch.linspace(0.0005, 0.9995, 1001, device=dev); tv0 = t0[m0][:: 5]
+        QG_TAB = (torch.stack([torch.quantile(tv0[:, c].float(), pq) for c in QG_COLS]).contiguous(), torch.special.ndtri(pq))
+        xs0, t0, m0 = batch(tr_idx[:100_000].sort().values)
     tv = t0[m0]; t_mu, t_sd = tv.mean(0), tv.std(0).clamp(min=1e-3); tn = (tv - t_mu) / t_sd
     edges = torch.stack([torch.quantile(tn[:: 20, f], torch.tensor(HIST_Q, device=dev)) for f in range(6)])
     logn = torch.log(m0.sum(1).float())
     stats = {"t_mu": t_mu, "t_sd": t_sd, "edges": edges.contiguous(), "logn_mu": logn.mean(), "logn_sd": logn.std()}
+    if PLE:  # bin edges of the encoder inputs: quantiles of the standardised targets
+        pe = torch.linspace(0.0, 1.0, PLE + 1, device=dev); pe[0], pe[-1] = 0.002, 0.998
+        ple_edges = torch.stack([torch.quantile(tn[:: 5, f], pe) for f in range(tn.shape[1])]).contiguous()
     del xs0, t0, m0, tv, tn
 
     torch.manual_seed(1000 * a.seed + a.dim); np.random.seed(1000 * a.seed + a.dim)
     model = Task(a.task, a.dim, a.readout, stats, chw=[float(v) for v in a.chw.split(",")] if a.chw else None, wpow=a.wpow,
                  vis=tuple(float(v) for v in a.vis.split(",")) if a.vis else (0.3, 0.7)).to(dev)
+    if PLE:
+        model.enc.ple_edges.copy_(ple_edges)
     if a.dzin:
         model.enc.pt_mu.fill_(float(t_mu[2])); model.enc.pt_sd.fill_(float(t_sd[2]))
         if a.readout == "ptwv":
@@ -549,7 +575,7 @@ def main():
     prov = cfg | {"family": a.task, "selected": "best_val" if use_best else "last", "best_val": best, "final": hist[-1] if hist else None}
     twin = f"untrained_{a.readout}_d{a.dim}_s{a.seed}" + ("_dz" if a.dzin else "")
     if not (EMB / f"{twin}.npz").exists():
-        e0 = Enc(a.dim, a.readout, in_dim=NF).to(dev); e0.load_state_dict(init_state)
+        e0 = Enc(a.dim, a.readout, in_dim=NF, ple=PLE).to(dev); e0.load_state_dict(init_state)
         save_embedding(twin, extract(e0, x_all, len_all, mean, std, dev, prep=prep if a.dzin else None), lab_all, len_all, {"family": "untrained", "dim": a.dim, "readout": a.readout, "seed": a.seed})
     if a.epochs > 0:
         save_embedding(tag, extract(model.enc, x_all, len_all, mean, std, dev, prep=prep if a.dzin else None), lab_all, len_all, prov)
