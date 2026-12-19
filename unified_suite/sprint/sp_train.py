@@ -374,6 +374,7 @@ class Task(nn.Module):
 
 NOCOUNT = False  # --nocount: joint autoencoders without the track-count regression
 LJ_DROP, LJ_SMEAR = 0.10, 0.05  # lejepa view strength (--ljdrop, --ljsmear)
+IPS = 0.0  # --ips S: impact parameters as sign * log(1 + |x| / S mm) instead of sign * log(1 + |x| / 1 mm); resolves prompt tracks
 ETAC = False  # --etac: eta relative to the event's mean track eta (removes the longitudinal boost of the event)
 
 
@@ -382,7 +383,9 @@ def make_targets(xb, m):
     s = xb[..., 1]; z0 = torch.sign(s) * torch.expm1(s.abs().clamp(max=20.0))
     med = z0.masked_fill(~m, float("nan")).nanmedian(1, keepdim=True).values
     dz = z0 - med
-    t = xb.clone(); t[..., 1] = torch.sign(dz) * torch.log1p(dz.abs())
+    t = xb.clone(); t[..., 1] = torch.sign(dz) * torch.log1p(dz.abs() / (IPS if IPS > 0 else 1.0))
+    if IPS > 0:
+        d0 = torch.sign(xb[..., 0]) * torch.expm1(xb[..., 0].abs().clamp(max=20.0)); t[..., 0] = torch.sign(d0) * torch.log1p(d0.abs() / IPS)
     if ETAC:
         mf = m.float(); t[..., 3] = (t[..., 3] - (t[..., 3] * mf).sum(1, keepdim=True) / mf.sum(1, keepdim=True).clamp(min=1.0)) * mf
     return t
@@ -424,14 +427,14 @@ def main():
     ap.add_argument("--epochs", type=int, default=20); ap.add_argument("--bs", type=int, default=512)
     ap.add_argument("--lr", type=float, default=5e-4); ap.add_argument("--max-events", type=int, default=0)
     ap.add_argument("--suffix", default=""); ap.add_argument("--no-extract", action="store_true"); ap.add_argument("--dzin", action="store_true")
-    ap.add_argument("--chw", default=""); ap.add_argument("--wpow", type=float, default=1.0); ap.add_argument("--vis", default=""); ap.add_argument("--etac", action="store_true"); ap.add_argument("--ljdrop", type=float, default=0.10); ap.add_argument("--ljsmear", type=float, default=0.05); ap.add_argument("--nocount", action="store_true")  # msd/msdw options; --etac: event-centred eta
+    ap.add_argument("--chw", default=""); ap.add_argument("--wpow", type=float, default=1.0); ap.add_argument("--vis", default=""); ap.add_argument("--etac", action="store_true"); ap.add_argument("--ljdrop", type=float, default=0.10); ap.add_argument("--ljsmear", type=float, default=0.05); ap.add_argument("--nocount", action="store_true"); ap.add_argument("--ips", type=float, default=0.0)  # msd/msdw options; --etac: event-centred eta
     a = ap.parse_args()
-    global ETAC, LJ_DROP, LJ_SMEAR, NOCOUNT; ETAC = a.etac; NOCOUNT = a.nocount; LJ_DROP, LJ_SMEAR = a.ljdrop, a.ljsmear
+    global ETAC, LJ_DROP, LJ_SMEAR, NOCOUNT, IPS; ETAC = a.etac; IPS = a.ips; NOCOUNT = a.nocount; LJ_DROP, LJ_SMEAR = a.ljdrop, a.ljsmear
     tag = f"{a.task}_{a.readout}_d{a.dim}_s{a.seed}{a.suffix}"
     if (EMB / f"{tag}.npz").exists():
         print(f"[{tag}] embedding exists, skipping", flush=True); return
     dev = torch.device("cuda"); sd = CKPT / tag; sd.mkdir(parents=True, exist_ok=True)
-    cfg = {k: v for k, v in vars(a).items() if not ((k in ("chw", "wpow", "vis") and v in ("", 1.0)) or (k == "etac" and v is False) or (k == "ljdrop" and v == 0.10) or (k == "ljsmear" and v == 0.05) or (k == "nocount" and v is False))} | {"tag": tag}  # new options enter the config only when set, so older runs still resume
+    cfg = {k: v for k, v in vars(a).items() if not ((k in ("chw", "wpow", "vis") and v in ("", 1.0)) or (k == "etac" and v is False) or (k == "ljdrop" and v == 0.10) or (k == "ljsmear" and v == 0.05) or (k == "nocount" and v is False) or (k == "ips" and v == 0.0))} | {"tag": tag}  # new options enter the config only when set, so older runs still resume
     if (sd / "config.json").exists() and json.loads((sd / "config.json").read_text()) != cfg:
         raise RuntimeError(f"[{tag}] config differs from the one on disk; use --suffix")
     (sd / "config.json").write_text(json.dumps(cfg, indent=1))
