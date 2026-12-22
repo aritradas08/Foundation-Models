@@ -1,6 +1,6 @@
 # Sprint models (December 2026)
 
-Frozen 18 Dec 2026. Checkpoints, loss curves and embeddings stay on NERSC CFS:
+First list frozen 18 Dec 2026; later models are at the end. Checkpoints, loss curves and embeddings stay on NERSC CFS:
 `/global/cfs/cdirs/m4958/usr/danieltm/Side_Work/FoundationModels/results/v5_sprint/checkpoints/<tag>/` (weights, config.json, history.json, steps.jsonl when logged), embeddings in `/global/cfs/cdirs/m4958/usr/danieltm/Side_Work/FoundationModels/results/v5_sprint/embeddings/<tag>.npz`, test scores in `/global/cfs/cdirs/m4958/usr/danieltm/Side_Work/FoundationModels/results/v5_sprint/scores/<tag>__minp*.json`.
 
 Each model was trained with `python sp_train.py --task <task> --dim <D> --readout <readout> --seed <seed> [--dzin] [--chw ...] [--suffix ...]` (see run_one.sh, mode `trainx`), then tested with `sp_minp.py`.
@@ -314,3 +314,195 @@ Reconstruction targets use dz = z0 - median z0 of the event, so the primary-vert
 |---|---|---|---|---|---|---|
 | simclr_mmc_d8_s0 | 8 | mmc | 0 | 15 | raw z0 | uniform |
 | simclr_mmc_d8_s0_dz | 8 | mmc | 0 | 15 | event-median dz | uniform |
+
+# Models added 18 to 20 December 2026
+
+The options column lists the `sp_train.py` options that differ from the defaults. All use `--dzin`, except where the z0 column says raw.
+
+Models in the paper's main f50 table: `msajm_ptw_d8_s{0,1,2}_dzip2` (masked, two impact-parameter scales, the main model), `msajh_ptw_d8_s{0,1,2}_dzip2`,
+`msajh_ptw_d8_s{0,1,2}_dznc` (1 mm scale) and `msajh_ptw_d8_s{0,1}_dzip` (10 um scale), with `msdw`, `jepa2` and `cst2` from the lists above.
+The dimension scan uses `msajm_ptw_d{2,4,8,16,32,64}_s0_dzip2`.
+
+## lejepa2
+
+LeJEPA recipe of arXiv:2611.31011 adapted to events.
+
+| tag | D | readout | seed | epochs | z0 input | options |
+|---|---|---|---|---|---|---|
+| lejepa2_ptw_d16_s0_lj | 16 | ptw | 0 | 15 | event-median dz | none |
+| lejepa2_ptw_d8_s0_lj | 8 | ptw | 0 | 15 | event-median dz | none |
+| lejepa2_ptw_d8_s0_ljg | 8 | ptw | 0 | 15 | event-median dz | --ljtarget gauss |
+| lejepa2_ptw_d8_s1_lj | 8 | ptw | 1 | 15 | event-median dz | none |
+
+## lejepa
+
+invariance between views and SIGReg on the embedding, without projector or teacher.
+
+| tag | D | readout | seed | epochs | z0 input | options |
+|---|---|---|---|---|---|---|
+| lejepa_ptw_d16_s0_dz | 16 | ptw | 0 | 15 | event-median dz | none |
+| lejepa_ptw_d16_s0_dzd0 | 16 | ptw | 0 | 15 | event-median dz | none |
+| lejepa_ptw_d16_s1_dz | 16 | ptw | 1 | 15 | event-median dz | none |
+| lejepa_ptw_d32_s0_dz | 32 | ptw | 0 | 15 | event-median dz | none |
+| lejepa_ptw_d32_s0_dzd0 | 32 | ptw | 0 | 15 | event-median dz | none |
+| lejepa_ptw_d8_s0_dz | 8 | ptw | 0 | 15 | event-median dz | none |
+
+## msaj
+
+set flow-matching autoencoder: a transformer decoder generates the whole track set from z.
+
+| tag | D | readout | seed | epochs | z0 input | options |
+|---|---|---|---|---|---|---|
+| msaj_ptw_d16_s0_dz | 16 | ptw | 0 | 15 | event-median dz | none |
+| msaj_ptw_d16_s1_dz | 16 | ptw | 1 | 15 | event-median dz | none |
+| msaj_ptw_d32_s0_dz | 32 | ptw | 0 | 15 | event-median dz | none |
+| msaj_ptw_d32_s1_dz | 32 | ptw | 1 | 15 | event-median dz | none |
+| msaj_ptw_d32_s2_dz | 32 | ptw | 2 | 15 | event-median dz | none |
+| msaj_ptw_d64_s0_dz | 64 | ptw | 0 | 15 | event-median dz | none |
+| msaj_ptw_d64_s1_dz | 64 | ptw | 1 | 15 | event-median dz | none |
+| msaj_ptw_d8_s0_dz | 8 | ptw | 0 | 15 | event-median dz | none |
+| msaj_ptw_d8_s0_dzip2 | 8 | ptw | 0 | 15 | event-median dz | --nocount --ips2 0.01 |
+| msaj_ptw_d8_s1_dz | 8 | ptw | 1 | 15 | event-median dz | none |
+| msaj_ptw_d8_s2_dz | 8 | ptw | 2 | 15 | event-median dz | none |
+| msaj_ptwv_d8_s0_dz | 8 | ptwv | 0 | 15 | event-median dz | none |
+
+## msajd
+
+as msaj, with a second pass that generates the 8 tracks of largest |d0|.
+
+| tag | D | readout | seed | epochs | z0 input | options |
+|---|---|---|---|---|---|---|
+| msajd_ptw_d16_s0_dz | 16 | ptw | 0 | 15 | event-median dz | none |
+| msajd_ptw_d8_s0_dz | 8 | ptw | 0 | 15 | event-median dz | none |
+
+## msajh
+
+as msaj, with a second pass that generates the 8 leading-pT tracks.
+
+| tag | D | readout | seed | epochs | z0 input | options |
+|---|---|---|---|---|---|---|
+| msajh_ptw_d16_s0_dz | 16 | ptw | 0 | 15 | event-median dz | none |
+| msajh_ptw_d16_s0_dzip2 | 16 | ptw | 0 | 15 | event-median dz | --nocount --ips2 0.01 |
+| msajh_ptw_d16_s1_dz | 16 | ptw | 1 | 15 | event-median dz | none |
+| msajh_ptw_d16_s2_dz | 16 | ptw | 2 | 15 | event-median dz | none |
+| msajh_ptw_d32_s0_dz | 32 | ptw | 0 | 15 | event-median dz | none |
+| msajh_ptw_d32_s1_dz | 32 | ptw | 1 | 15 | event-median dz | none |
+| msajh_ptw_d8_s0_dz | 8 | ptw | 0 | 15 | event-median dz | none |
+| msajh_ptw_d8_s0_dze30 | 8 | ptw | 0 | 30 | event-median dz | none |
+| msajh_ptw_d8_s0_dzip | 8 | ptw | 0 | 15 | event-median dz | --nocount --ips 0.01 |
+| msajh_ptw_d8_s0_dzip1 | 8 | ptw | 0 | 15 | event-median dz | --nocount --ips 0.1 |
+| msajh_ptw_d8_s0_dzip2 | 8 | ptw | 0 | 15 | event-median dz | --nocount --ips2 0.01 |
+| msajh_ptw_d8_s0_dzip2e30 | 8 | ptw | 0 | 30 | event-median dz | --nocount --ips2 0.01 |
+| msajh_ptw_d8_s0_dzip2n375k | 8 | ptw | 0 | 60 | event-median dz | --max-events 375000 --nocount --ips2 0.01 |
+| msajh_ptw_d8_s0_dzip2n750k | 8 | ptw | 0 | 30 | event-median dz | --max-events 750000 --nocount --ips2 0.01 |
+| msajh_ptw_d8_s0_dzip2ple | 8 | ptw | 0 | 15 | event-median dz | --nocount --ips2 0.01 --ple 16 |
+| msajh_ptw_d8_s0_dzip2wsd | 8 | ptw | 0 | 15 | event-median dz | --nocount --ips2 0.01 --sched wsd |
+| msajh_ptw_d8_s0_dzip2wsd30 | 8 | ptw | 0 | 30 | event-median dz | --nocount --ips2 0.01 --sched wsd |
+| msajh_ptw_d8_s0_dznc | 8 | ptw | 0 | 15 | event-median dz | --nocount |
+| msajh_ptw_d8_s0_fm50 | 8 | ptw | 0 | 15 | event-median dz | --nocount --field-mask 0.5 |
+| msajh_ptw_d8_s0_fm50ftb | 8 | ptw | 0 | 15 | event-median dz | --nocount --field-mask 0.5 --flow-time beta12 |
+| msajh_ptw_d8_s0_ftb | 8 | ptw | 0 | 15 | event-median dz | --nocount --flow-time beta12 |
+| msajh_ptw_d8_s0_qg01 | 8 | ptw | 0 | 15 | event-median dz | --nocount --qg 0,1 |
+| msajh_ptw_d8_s0_qg013 | 8 | ptw | 0 | 15 | event-median dz | --nocount --qg 0,1,3 |
+| msajh_ptw_d8_s0_qg01ple | 8 | ptw | 0 | 15 | event-median dz | --nocount --qg 0,1 --ple 16 |
+| msajh_ptw_d8_s0_sg01 | 8 | ptw | 0 | 15 | event-median dz | --nocount --sigreg 0.01 |
+| msajh_ptw_d8_s0_sg05 | 8 | ptw | 0 | 15 | event-median dz | --nocount --sigreg 0.05 |
+| msajh_ptw_d8_s0_sg20 | 8 | ptw | 0 | 15 | event-median dz | --nocount --sigreg 0.2 |
+| msajh_ptw_d8_s1_dz | 8 | ptw | 1 | 15 | event-median dz | none |
+| msajh_ptw_d8_s1_dzip | 8 | ptw | 1 | 15 | event-median dz | --nocount --ips 0.01 |
+| msajh_ptw_d8_s1_dzip2 | 8 | ptw | 1 | 15 | event-median dz | --nocount --ips2 0.01 |
+| msajh_ptw_d8_s1_dzip2wsd | 8 | ptw | 1 | 15 | event-median dz | --nocount --ips2 0.01 --sched wsd |
+| msajh_ptw_d8_s1_dznc | 8 | ptw | 1 | 15 | event-median dz | --nocount |
+| msajh_ptw_d8_s1_fm50 | 8 | ptw | 1 | 15 | event-median dz | --nocount --field-mask 0.5 |
+| msajh_ptw_d8_s1_qg01 | 8 | ptw | 1 | 15 | event-median dz | --nocount --qg 0,1 |
+| msajh_ptw_d8_s2_dz | 8 | ptw | 2 | 15 | event-median dz | none |
+| msajh_ptw_d8_s2_dzip2 | 8 | ptw | 2 | 15 | event-median dz | --nocount --ips2 0.01 |
+| msajh_ptw_d8_s2_dznc | 8 | ptw | 2 | 15 | event-median dz | --nocount |
+| msajh_ptw_d8_s2_fm50 | 8 | ptw | 2 | 15 | event-median dz | --nocount --field-mask 0.5 |
+| msajh_ptwv_d8_s0_dz | 8 | ptwv | 0 | 15 | event-median dz | none |
+| msajh_ptwv_d8_s0_dzip2 | 8 | ptwv | 0 | 15 | event-median dz | --nocount --ips2 0.01 |
+| msajh_ptwv_d8_s1_dzip2 | 8 | ptwv | 1 | 15 | event-median dz | --nocount --ips2 0.01 |
+
+## msajhd
+
+as msajh, with a further pass over the 8 tracks of largest |d0|.
+
+| tag | D | readout | seed | epochs | z0 input | options |
+|---|---|---|---|---|---|---|
+| msajhd_ptw_d8_s0_dz | 8 | ptw | 0 | 15 | event-median dz | none |
+| msajhd_ptw_d8_s0_dznc | 8 | ptw | 0 | 15 | event-median dz | --nocount |
+| msajhd_ptw_d8_s1_dz | 8 | ptw | 1 | 15 | event-median dz | none |
+
+## msajm
+
+as msajh, with a masked pass that generates hidden tracks from the embedding of the visible ones.
+
+| tag | D | readout | seed | epochs | z0 input | options |
+|---|---|---|---|---|---|---|
+| msajm_ptw_d16_s0_dz | 16 | ptw | 0 | 15 | event-median dz | none |
+| msajm_ptw_d16_s0_dzip2 | 16 | ptw | 0 | 15 | event-median dz | --nocount --ips2 0.01 |
+| msajm_ptw_d2_s0_dzip2 | 2 | ptw | 0 | 15 | event-median dz | --nocount --ips2 0.01 |
+| msajm_ptw_d32_s0_dzip2 | 32 | ptw | 0 | 15 | event-median dz | --nocount --ips2 0.01 |
+| msajm_ptw_d4_s0_dzip2 | 4 | ptw | 0 | 15 | event-median dz | --nocount --ips2 0.01 |
+| msajm_ptw_d4_s1_dzip2 | 4 | ptw | 1 | 15 | event-median dz | --nocount --ips2 0.01 |
+| msajm_ptw_d4_s2_dzip2 | 4 | ptw | 2 | 15 | event-median dz | --nocount --ips2 0.01 |
+| msajm_ptw_d64_s0_dzip2 | 64 | ptw | 0 | 15 | event-median dz | --nocount --ips2 0.01 |
+| msajm_ptw_d8_s0_dz | 8 | ptw | 0 | 15 | event-median dz | none |
+| msajm_ptw_d8_s0_dzip | 8 | ptw | 0 | 15 | event-median dz | --nocount --ips 0.01 |
+| msajm_ptw_d8_s0_dzip2 | 8 | ptw | 0 | 15 | event-median dz | --nocount --ips2 0.01 |
+| msajm_ptw_d8_s0_dzip2bal | 8 | ptw | 0 | 15 | event-median dz | --nocount --ips2 0.01 --balance |
+| msajm_ptw_d8_s0_dzip2c | 8 | ptw | 0 | 15 | event-median dz | --ips2 0.01 |
+| msajm_ptw_d8_s0_dznc | 8 | ptw | 0 | 15 | event-median dz | --nocount |
+| msajm_ptw_d8_s0_fm50 | 8 | ptw | 0 | 15 | event-median dz | --nocount --field-mask 0.5 |
+| msajm_ptw_d8_s0_sg05 | 8 | ptw | 0 | 15 | event-median dz | --nocount --sigreg 0.05 |
+| msajm_ptw_d8_s1_dz | 8 | ptw | 1 | 15 | event-median dz | none |
+| msajm_ptw_d8_s1_dzip2 | 8 | ptw | 1 | 15 | event-median dz | --nocount --ips2 0.01 |
+| msajm_ptw_d8_s1_dzip2bal | 8 | ptw | 1 | 15 | event-median dz | --nocount --ips2 0.01 --balance |
+| msajm_ptw_d8_s1_dzip2c | 8 | ptw | 1 | 15 | event-median dz | --ips2 0.01 |
+| msajm_ptw_d8_s1_dznc | 8 | ptw | 1 | 15 | event-median dz | --nocount |
+| msajm_ptw_d8_s1_fm50 | 8 | ptw | 1 | 15 | event-median dz | --nocount --field-mask 0.5 |
+| msajm_ptw_d8_s2_dz | 8 | ptw | 2 | 15 | event-median dz | none |
+| msajm_ptw_d8_s2_dzip2 | 8 | ptw | 2 | 15 | event-median dz | --nocount --ips2 0.01 |
+| msajm_ptw_d8_s2_dzip2c | 8 | ptw | 2 | 15 | event-median dz | --ips2 0.01 |
+| msajm_ptwv_d8_s0_dzip2c | 8 | ptwv | 0 | 15 | event-median dz | --ips2 0.01 |
+| msajm_ptwv_d8_s1_dzip2c | 8 | ptwv | 1 | 15 | event-median dz | --ips2 0.01 |
+| msajm_ptwv_d8_s2_dzip2c | 8 | ptwv | 2 | 15 | event-median dz | --ips2 0.01 |
+
+## msda
+
+set diffusion autoencoder: the encoder reads every track and the decoder generates tracks of the whole event; z also predicts the track count.
+
+| tag | D | readout | seed | epochs | z0 input | options |
+|---|---|---|---|---|---|---|
+| msda_ptw_d8_s0_dz | 8 | ptw | 0 | 15 | event-median dz | none |
+| msda_ptw_d8_s0_dzc4 | 8 | ptw | 0 | 15 | event-median dz | --chw 4,4,1,1,1,1 |
+| msda_ptw_d8_s0_dze | 8 | ptw | 0 | 15 | event-median dz | --etac |
+| msda_ptw_d8_s1_dz | 8 | ptw | 1 | 15 | event-median dz | none |
+| msda_ptw_d8_s1_dze | 8 | ptw | 1 | 15 | event-median dz | --etac |
+| msda_ptw_d8_s2_dz | 8 | ptw | 2 | 15 | event-median dz | none |
+| msda_ptw_d8_s2_dze | 8 | ptw | 2 | 15 | event-median dz | --etac |
+| msda_ptwv_d8_s0_dz | 8 | ptwv | 0 | 15 | event-median dz | none |
+| msda_ptwv_d8_s1_dz | 8 | ptwv | 1 | 15 | event-median dz | none |
+| msda_ptwv_d8_s2_dz | 8 | ptwv | 2 | 15 | event-median dz | none |
+
+## msdwn
+
+masked set diffusion with pT weights (msdw); z also predicts the track count.
+
+| tag | D | readout | seed | epochs | z0 input | options |
+|---|---|---|---|---|---|---|
+| msdwn_ptw_d8_s0_dzc4 | 8 | ptw | 0 | 15 | event-median dz | --chw 4,4,1,1,1,1 |
+| msdwn_ptw_d8_s1_dzc4 | 8 | ptw | 1 | 15 | event-median dz | --chw 4,4,1,1,1,1 |
+| msdwn_ptw_d8_s2_dzc4 | 8 | ptw | 2 | 15 | event-median dz | --chw 4,4,1,1,1,1 |
+| msdwn_ptw_d8_s3_dzc4 | 8 | ptw | 3 | 15 | event-median dz | --chw 4,4,1,1,1,1 |
+
+## mstok
+
+autoregressive decoder that predicts the track tokens of the event from z.
+
+| tag | D | readout | seed | epochs | z0 input | options |
+|---|---|---|---|---|---|---|
+| mstok_ptw_d16_s0_dz | 16 | ptw | 0 | 15 | event-median dz | none |
+| mstok_ptw_d16_s1_dz | 16 | ptw | 1 | 15 | event-median dz | none |
+| mstok_ptw_d32_s0_dz | 32 | ptw | 0 | 15 | event-median dz | none |
+| mstok_ptw_d8_s0_dz | 8 | ptw | 0 | 15 | event-median dz | none |
