@@ -3,8 +3,7 @@
 f50 = injected signal fraction (%) at which the joint test reaches 50% power at 1% false-alarm rate; lower is better.
 Paired difference = representation minus eight observables on the same draw (same reference, null and toy event draws).
 Bounds: 'upper' = power already >= 0.5 at the smallest fraction (0.02%, true f50 is at or below it); 'lower' = power < 0.5 at 20% (true f50 above it).
-'-' = not scored yet. The full pre-registered set of 65 jobs is in queue_lines.txt (written before any score was seen); the 20 jobs of the
-primary comparison (rows 1 and 4) were queued first within the 6 GPU-hour budget, the other 45 are staged in queue_pending_budget.txt.
+'-' = not scored yet.
 Null statistics of every fresh joint test equal those of the existing joint test of the same embedding and draw (null_check.py).
 
 ## fresh_zprime_ssm1tev
