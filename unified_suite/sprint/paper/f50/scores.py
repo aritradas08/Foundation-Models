@@ -43,6 +43,6 @@ if __name__ == "__main__":
     embs = {e for f in FAMS for e in (family(f) if "*" in f else [f])} | {f"msajm_ptw_d{D}_s{s}_dzip2" for D in (2, 4, 16, 32, 64) for s in range(3)}
     combs = tuple(f"comb_{c}_" for c in COMBS)
     use = [n for n in names() if n.startswith(combs) or ("__minp" in n and n.split("__minp")[0] in embs
-           and re.fullmatch(r"(_(g1|g1p|g3|gj))?(_so\d)?|_q\d+_(gj|g1)|_fresh_so\d", n.split("__minp")[1][:-5]))]
+           and re.fullmatch(r"(_(g1|g1p|g3|gj))?(_so\d)?|_q\d+_(full_gj|gj|g1)|_fresh_so\d", n.split("__minp")[1][:-5]))]
     json.dump({n: slim(json.load(open(os.path.join(S, n)))) for n in sorted(use)}, open(COND, "w"), separators=(",", ":"))
     print(len(use), "files,", os.path.getsize(COND), "bytes")

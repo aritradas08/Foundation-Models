@@ -4,12 +4,13 @@ joint(emb) -> {draw: {"HP": f50 %, "HV": f50 %}} for draws 0-4. The joint test o
   <emb>__minp_gj_so<d>.json, <emb>__minp_so<d>.json, and for draw 0 also <emb>__minp_gj.json, <emb>__minp_g1.json,
   <emb>__minp.json (the joint test is the last entry of "single" in every file; it equals the gj file for the same draw).
   Draws 1 and 2 of the old runs are also stored as <emb>__minp_gj_so1 / _so2.
-quirk(emb) -> {signal: f50 %} over the nine quirk points (files <emb>__minp_q{100,200,300}_gj.json).
+quirk(emb) -> {signal: f50 %} over the nine quirk points (files <emb>__minp_q{100,200,300}_full_gj.json, else _gj, else _g1).
 percoord(emb, var) -> {draw: {...}} for the per-coordinate min-p test (var "g1") or whitened test ("g1p"), from "minp".
 comb(name) -> same structure for the combined tests comb_<name>_so<d>.json / comb_<name>_q<m>.json (if present).
 Lower f50 is better."""
 import os, re
 from scores import S, has, read, names
+QV = ("full_gj", "gj", "g1")  # quirk score files in order of preference
 SIG = {"higgs_portal": "HP", "hidden_valley": "HV"}
 
 
@@ -52,10 +53,11 @@ def joint(emb, ndraw=5):
 def quirk(emb, prefix=None):
     q = {}
     for m in (100, 200, 300):
-        ps = [os.path.join(S, f"{emb}__minp_q{m}_gj.json"), os.path.join(S, f"{emb}__minp_q{m}_g1.json")] if prefix is None else [os.path.join(S, f"{prefix}_q{m}.json")]
+        ps = [os.path.join(S, f"{emb}__minp_q{m}_{v}.json") for v in QV] if prefix is None else [os.path.join(S, f"{prefix}_q{m}.json")]
         for p in ps:
-            if has(p):
-                q.update(_load(p) or {}); break
+            r = _load(p) if has(p) else None
+            if r:  # skip files without quirk events
+                q.update(r); break
     return q
 
 

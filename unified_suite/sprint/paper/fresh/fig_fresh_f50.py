@@ -1,5 +1,5 @@
 """Figure: joint-test f50 (% injected signal) on the three pre-registered fresh BSM samples (sprint/PREREG_fresh_bsm_1219.md),
-for every pre-registered representation. One marker per data draw (for the three-seed families, the mean over pretraining seeds
+for every pre-registered representation. One marker per data draw (for the trained and untrained encoders, the mean over pretraining seeds
 on that draw), bar at the mean over draws; dotted line = mean of the eight hand-built observables. Rows whose score files are
 not all present yet are left out (rerun when they land). Style follows consolidate_1219/figs/fig_sprint_v5.py.
 Output: overleaf_6aed/images/fig_fresh_f50.pdf (+ png copy in ./png)."""
@@ -13,8 +13,8 @@ ROWS = [(["base_hb6dz_d8"], "Eight hand-built observables", "#c07a2f"),
         (["base_htz_d2"], "$H_T$, $\\langle \\ln(1+|\\Delta z_0|) \\rangle_{p_T}$", "#c07a2f"),
         ([f"msajm_ptw_d8_s{s}_dzip2" for s in range(3)], "Masked set flow matching, two scales", "#2f7f6f"),
         ([f"msajh_ptw_d8_s{s}_dzip2" for s in range(3)], "Leading-track set flow matching, two scales", "#2f7f6f"),
-        (["msajh_ptw_d8_s0_dznc"], "Leading-track set flow matching, 1 mm", "#2f7f6f"),
-        (["untrained_ptw_d8_s0_dz"], "Untrained encoder, $D=8$", "#999999"),
+        ([f"msajh_ptw_d8_s{s}_dznc" for s in range(3)], "Leading-track set flow matching, 1 mm", "#2f7f6f"),
+        ([f"untrained_ptw_d8_s{s}_dz" for s in range(4)], "Untrained encoder, $D=8$", "#999999"),
         (["comb:base8"], "Combined test, eight observables", "#c07a2f"),
         (["comb:ms2s0"], "Combined test, set flow matching", "#2f7f6f")]
 TITLES = {"fresh_zprime_ssm1tev": "$Z'$, 1 TeV", "fresh_gluino2200": "Gluino pair, 2.2 TeV",

@@ -16,15 +16,21 @@ def num(r, k):
     return "" if math.isnan(v) else f"${v:.2f}$"
 
 
+def seeds_used(fam):
+    """Seeds averaged in the benchmark columns (those with the most splits, as in summary_v5.py), used in every column."""
+    r = [e for e in csv.DictReader(open("per_emb_v5.csv")) if e["family"] == fam]
+    return [e["emb"] for e in r if int(e["draws"]) == max(int(x["draws"]) for x in r)]
+
+
 def quirk_upper(fam):
     """True if any quirk point of any seed reaches 50% power already at the smallest fraction (f50 'upper' bound):
     the mean over points is then an upper bound and is printed with a leq sign."""
     import os
-    from load_v5 import S, has, read, family
-    embs = family(fam) if "_s*" in fam else [fam]
+    from load_v5 import S, has, read
+    embs = seeds_used(fam)
     for e in embs:
         for m in (100, 200, 300):
-            for v in ("gj", "g1"):
+            for v in ("full_gj", "gj", "g1"):
                 p = os.path.join(S, f"{e}__minp_q{m}_{v}.json")
                 if has(p):
                     for r in read(p)["single"][-1].values():
@@ -38,11 +44,11 @@ def quirk_upper(fam):
 def fresh(fam):
     """f50 (%) on the Z', gluino and wino samples: mean over the five splits of each scored seed, then over seeds."""
     import os
-    from load_v5 import S, has, read, family
+    from load_v5 import S, has, read
     cells, vals, uppers = [], [], []
     for sig, fmt in (("fresh_zprime_ssm1tev", ".2f"), ("fresh_gluino2200", ".3f"), ("fresh_wino600_1ns", ".2f")):
         per, upper = [], False
-        for e in (family(fam) if "_s*" in fam else [fam]):
+        for e in seeds_used(fam):
             v = []
             for k in range(5):
                 p = os.path.join(S, f"{e}__minp_fresh_so{k}.json")
@@ -51,8 +57,10 @@ def fresh(fam):
                     if isinstance(f, dict):
                         assert f.get("bound") in (None, "none", "upper"), (p, f); upper |= f.get("bound") == "upper"; f = f["f50"]
                     v.append(100 * f)
+            assert len(v) in (0, 5), (e, len(v))
             if v:
-                assert len(v) == 5, (e, len(v)); per.append(sum(v) / 5)
+                per.append(sum(v) / 5)
+        assert len(per) in (0, len(seeds_used(fam))), fam
         vals.append(sum(per) / len(per) if per else None); uppers.append(upper)
         cells.append(f"${'\\leq' if upper else ''}{sum(per) / len(per):{fmt}}$" if per else "")
     return cells, vals, uppers
@@ -144,7 +152,7 @@ def table(groups, label, caption, kind="other"):
 CAP = ("$f_{50}$, the injected signal fraction in percent at which the joint test has $50\\%$ power at a $1\\%$ false-alarm rate, "
        "for HP, HV and their mean, and the mean over four held-back signals: quirks (averaged over nine points), $Z'$, gluino and wino. Lower is better. "
        "Values are averaged over reference and test splits and over pretraining seeds. "
-       "A mean marked $\\leq$ is an upper bound. Empty cells were not evaluated on all four signals. Each held-back signal is shown in Table~\\ref{tab:f50_signals}.")
+       "A mean marked $\\leq$ is an upper bound. Each held-back signal is shown in Table~\\ref{tab:f50_signals}.")
 other = [
     ("Masked set diffusion variants on the shared encoder, $D=8$", [
         ("msd_ptw_d8_s*_dz", "Masked set diffusion, no $p_T$ or channel weights", 8), ("msd_ptw_d8_s*_dzc4", "Masked set diffusion, no $p_T$ weights", 8),
@@ -159,8 +167,7 @@ other = [
 CAP2 = "$f_{50}$ in percent for the other pretraining objectives and variants, as in Tables~\\ref{tab:f50} and~\\ref{tab:f50_signals}. Empty cells were not evaluated."
 CAPC = ("$f_{50}$ in percent for each held-back signal with the joint test, and the mean over HP and HV with the per-coordinate and "
         "whitened tests, for the representations of Table~\\ref{tab:f50}. The quirk column is the mean over nine points. It is marked $\\leq$ if a point "
-        "has $50\\%$ power already at the smallest fraction, $0.1\\%$. The $Z'$, gluino and wino values of the $1$~mm leading-track model and the "
-        "untrained encoder are from one pretraining seed. Empty cells were not evaluated.")
+        "has $50\\%$ power already at the smallest fraction, $0.1\\%$.")
 if __name__ == "__main__":
     open(OUT + "tab_f50_main.tex", "w").write("\\begin{dmproposal}\n" + table(groups, "tab:f50", CAP, "main") + "\\end{dmproposal}\n")
     open(OUT + "tab_f50_other.tex", "w").write("\\begin{dmproposal}\n" + table(other, "tab:f50_other", CAP2) + "\\end{dmproposal}\n")

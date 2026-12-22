@@ -29,17 +29,19 @@ def main():
     ap.add_argument("--lam", type=float, default=1e-6); ap.add_argument("--joint-only", action="store_true"); ap.add_argument("--pca", action="store_true"); ap.add_argument("--out-suffix", default=""); ap.add_argument("--seed-offset", type=int, default=0); ap.add_argument("--group", type=int, default=1); ap.add_argument("--pca-k", type=int, default=0); ap.add_argument("--ref-gauss", action="store_true", help="per-coordinate rank-Gauss transform fitted on the SM reference sample of each draw")
     ap.add_argument("--signals", default="", help="comma-separated sample names to inject instead of the development signals (full fraction grid each)")
     ap.add_argument("--extra-npz-dir", default="", help="directory with <emb>.npz (rows of samples added after the cache was frozen) and names.json; appended after the stored rows")
+    ap.add_argument("--emb-dir", default="", help="read <emb>.npz from this directory (e.g. embeddings_v3full: older encoders with the extra samples appended)")
     a = ap.parse_args(); dev = torch.device("cuda"); n_r, n_d, M = 500_000, 100_000, 708
     fracs = [float(v) for v in a.fracs.split(",")]
     key = f"{a.emb}__minp{a.out_suffix}"; jp = SCORES / f"{key}.json"
     if jp.exists(): print(f"[{key}] exists, skipping"); return
     from sp_common import OLD_EMB
-    d = np.load(EMB / f"{a.emb}.npz" if (EMB / f"{a.emb}.npz").exists() else OLD_EMB / f"{a.emb}.npz"); z = d["z"].astype(np.float32); lab = d["labels"]; names = label_names(); D = z.shape[1]
+    from pathlib import Path; d = np.load(Path(a.emb_dir) / f"{a.emb}.npz" if a.emb_dir else (EMB / f"{a.emb}.npz" if (EMB / f"{a.emb}.npz").exists() else OLD_EMB / f"{a.emb}.npz")); z = d["z"].astype(np.float32); lab = d["labels"]; names = label_names(); D = z.shape[1]
     if a.extra_npz_dir: z, lab = append_extra(a.extra_npz_dir, a.emb, z, lab, names)
     sig = dict(DEV_SIGNALS); one_frac = {}
     if a.signals:  # e.g. held-back quirk points; no development or practice signals in this run
         want = a.signals.split(","); sig = {l: nm for l, nm in names.items() if nm in want}
         assert len(sig) == len(want), f"unknown signal names: {set(want) - set(sig.values())}"
+        assert all((lab == l).any() for l in sig), "a requested signal has no events in this embedding file"
     else:
         for l in np.unique(lab[lab >= EXTRA_BASE]):
             if names[int(l)] in PRACTICE: sig[int(l)] = names[int(l)]; one_frac[int(l)] = True
