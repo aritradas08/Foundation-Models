@@ -1,0 +1,44 @@
+{
+ "model": "supcon_d32",
+ "latent_dim": 32,
+ "device": "cuda",
+ "sm3_linear": {
+  "accuracy": 0.8214672617757941,
+  "macro_auc": 0.9437285432856308,
+  "accuracy_se": 0.0007200369389630444,
+  "macro_auc_se": 0.00032164264395031275,
+  "lbfgs_iter": 455,
+  "grad_max": 3.718993855931582e-07
+ },
+ "sm3_mlp": {
+  "accuracy": 0.8222405925313583,
+  "macro_auc": 0.9443115682169855,
+  "accuracy_se": 0.0007147907011567538,
+  "macro_auc_se": 0.00031999987111555264,
+  "epochs": 45,
+  "steps": 23085,
+  "stopped": "patience"
+ },
+ "c5_linear": {
+  "accuracy": 0.7423146286965787,
+  "macro_auc": 0.9466392329378003,
+  "lbfgs_iter": 1665,
+  "grad_max": 1.53820486383241e-07
+ },
+ "transfer_hp": {
+  "accuracy": 0.8756013372108825,
+  "macro_auc": 0.9380570395596469,
+  "accuracy_se": 0.0016923181626458414,
+  "macro_auc_se": 0.001229823488496219,
+  "lbfgs_iter": 227,
+  "grad_max": 1.178428273638739e-07
+ },
+ "transfer_hv": {
+  "accuracy": 0.9643956737980579,
+  "macro_auc": 0.9927198112316606,
+  "accuracy_se": 0.0008769990735017691,
+  "macro_auc_se": 0.0003742693263797867,
+  "lbfgs_iter": 232,
+  "grad_max": 5.8466217178673244e-08
+ }
+}

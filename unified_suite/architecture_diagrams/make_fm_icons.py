@@ -116,14 +116,14 @@ def icon_perigee_tracks() -> list[str]:
 def icon_sm_pool() -> list[str]:
     """Pure SM pretraining split: 3 equal 500k SM pillars (ttbar, ggF H, HH), zero BSM."""
     out = []
-    bars = [(-0.56, "colsup!78", "$t\\bar{t}$"), (-0.12, "colssl!78", "$H$"), (0.32, "tA!85", "$HH$")]
+    bars = [(-0.75, "colsup!78", "$t\\bar{t}$"), (-0.15, "colssl!78", "$H$"), (0.45, "tA!85", "$HH$")]
     y0, w, h = -0.32, 0.30, 0.56
     for x, col, lbl in bars:
         out.append(f"\\fill[{col}, rounded corners=1.5pt] ({f(x)},{f(y0)}) rectangle ++({f(w)},{f(h)});")
         out.append(f"\\draw[black!45, line width=0.35pt, rounded corners=1.5pt] ({f(x)},{f(y0)}) rectangle ++({f(w)},{f(h)});")
         out.append(f"\\node[annot, anchor=north] at ({f(x+w/2)},{f(y0-0.02)}) {{{lbl}}};")
-    out.append(f"\\draw[black!50, line width=0.45pt] (-0.72,{f(y0)}) -- (0.74,{f(y0)});")
-    out.append("\\node[annot, text=colsup!85!black, anchor=south] at (0.03,0.25) {$3\\times 500\\text{k SM}$};")
+    out.append(f"\\draw[black!50, line width=0.45pt] (-0.92,{f(y0)}) -- (0.92,{f(y0)});")
+    out.append("\\node[annot, text=colsup!85!black, anchor=south] at (0.0,0.25) {$3\\times 500\\text{k SM}$};")
     return out
 
 
@@ -131,20 +131,20 @@ def icon_eval_pool() -> list[str]:
     """Disjoint evaluation split: 3 equal 500k SM pillars + proportionally scaled 94k HP and 100k HV bars (~1:5)."""
     out = []
     y0 = -0.32
-    sm_bars = [(-0.78, "colsup!72"), (-0.49, "colssl!72"), (-0.20, "tA!78")]
+    sm_bars = [(-1.12, "colsup!72"), (-0.82, "colssl!72"), (-0.52, "tA!78")]
     for x, col in sm_bars:
-        out.append(f"\\fill[{col}, rounded corners=1pt] ({f(x)},{f(y0)}) rectangle ++(0.21,0.56);")
-        out.append(f"\\draw[black!40, line width=0.3pt, rounded corners=1pt] ({f(x)},{f(y0)}) rectangle ++(0.21,0.56);")
+        out.append(f"\\fill[{col}, rounded corners=1pt] ({f(x)},{f(y0)}) rectangle ++(0.24,0.56);")
+        out.append(f"\\draw[black!40, line width=0.3pt, rounded corners=1pt] ({f(x)},{f(y0)}) rectangle ++(0.24,0.56);")
     # Proportional heights: 94k/500k * 0.56 = 0.105; 100k/500k * 0.56 = 0.112
-    bsm_bars = [(0.18, 0.11, "colbsm!88", "HP"), (0.54, 0.12, "colae!88", "HV")]
+    bsm_bars = [(0.04, 0.11, "colbsm!88", "HP"), (0.72, 0.12, "colae!88", "HV")]
     for x, h, col, lbl in bsm_bars:
-        out.append(f"\\fill[{col}, rounded corners=1pt] ({f(x)},{f(y0)}) rectangle ++(0.22,{f(h)});")
-        out.append(f"\\draw[black!45, line width=0.35pt, rounded corners=1pt] ({f(x)},{f(y0)}) rectangle ++(0.22,{f(h)});")
-        out.append(f"\\node[annot, font=\\tiny, anchor=south] at ({f(x+0.11)},{f(y0+h+0.01)}) {{{lbl}}};")
-    out.append("\\draw[black!35, line width=0.4pt, dash pattern=on 1.4pt off 1.1pt] (0.09,-0.36) -- (0.09,0.32);")
-    out.append(f"\\draw[black!50, line width=0.45pt] (-0.84,{f(y0)}) -- (0.82,{f(y0)});")
-    out.append("\\node[annot, anchor=north] at (-0.38,-0.34) {SM};")
-    out.append("\\node[annot, text=colbsm!85!black, anchor=north] at (0.47,-0.34) {BSM};")
+        out.append(f"\\fill[{col}, rounded corners=1pt] ({f(x)},{f(y0)}) rectangle ++(0.26,{f(h)});")
+        out.append(f"\\draw[black!45, line width=0.35pt, rounded corners=1pt] ({f(x)},{f(y0)}) rectangle ++(0.26,{f(h)});")
+        out.append(f"\\node[annot, anchor=south] at ({f(x+0.13)},{f(y0+h+0.02)}) {{{lbl}}};")
+    out.append("\\draw[black!35, line width=0.4pt, dash pattern=on 1.4pt off 1.1pt] (-0.16,-0.36) -- (-0.16,0.32);")
+    out.append(f"\\draw[black!50, line width=0.45pt] (-1.18,{f(y0)}) -- (1.10,{f(y0)});")
+    out.append("\\node[annot, anchor=north] at (-0.70,-0.34) {SM};")
+    out.append("\\node[annot, text=colbsm!85!black, anchor=north] at (0.52,-0.34) {BSM};")
     return out
 
 
@@ -236,7 +236,6 @@ def icon_vq_recon_loss() -> list[str]:
         bx = -0.56 + idx * 0.28
         out.append(f"\\fill[{col}!85] ({f(bx-0.072)},{f(y_base)}) rectangle ({f(bx+0.072)},{f(y_base+h)});")
     out.append(f"\\draw[black!45, line width=0.4pt] (-0.74,{f(y_base)}) -- (0.74,{f(y_base)});")
-    out.append("\\node[annot, text=colbsm!85!black, anchor=west] at (-0.76,0.42) {$2\\times (d_0,z_0)$};")
     return out
 
 
@@ -244,7 +243,7 @@ def icon_kinematic_views() -> list[str]:
     """SSL positive views (Delta Phi + jitter/drop, p<=7 TeV) or SupCon unaugmented SM class batch."""
     out = []
     for cx, dphi, drop_c, lbl in [(-0.44, 0.0, False, "$\\tilde{\\mathbf{X}}^{(1)}$"),
-                                  (0.44, 0.68, True, "$\\tilde{\\mathbf{X}}^{(2)}$")]:
+                                  (0.44, 0.16, True, "$\\tilde{\\mathbf{X}}^{(2)}$")]:
         out.append(f"\\draw[black!18, line width=0.5pt] ({f(cx)},0.06) circle (0.31);")
         for col, a0, curv in [("tA", 0.45, 0.25), ("tB", 2.45, -0.22), ("tC", 4.35, 0.20)]:
             if drop_c and col == "tC":
@@ -257,9 +256,9 @@ def icon_kinematic_views() -> list[str]:
             out.append(smooth([(cx, 0.06), pm, pe], f"{col}, line width=1.0pt"))
             out.append(dot(pe[0], pe[1], col, r=0.034))
         out.append(f"\\fill[black!78] ({f(cx)},0.06) circle (0.025);")
-        out.append(f"\\node[annot, font=\\tiny, anchor=north] at ({f(cx)},-0.25) {{{lbl}}};")
-    out.append("\\draw[colssl!85!black, line width=0.72pt, -{Latex[length=1.1mm, width=1.0mm]}] "
-               "(-0.14,0.32) to[bend left=28] node[annot, font=\\tiny, above=0.3pt, text=colssl!85!black] {$\\Delta\\Phi$} (0.14,0.32);")
+        out.append(f"\\node[annot, font=\\scriptsize, anchor=north] at ({f(cx)},-0.25) {{{lbl}}};")
+    out.append("\\draw[colssl!85!black, line width=0.72pt, -{Latex[length=1.1mm, width=1.0mm]}] (-0.11,0.06) -- (0.11,0.06);")
+    out.append("\\node[annot, font=\\scriptsize, anchor=south, text=colssl!85!black] at (0,0.34) {jitter, $\\eta$ shift};")
     return out
 
 
@@ -271,7 +270,7 @@ def icon_token_views() -> list[str]:
     out.append(smooth([(-0.82, 0.05), (-0.54, -0.02)], "tB, line width=0.95pt"))
     out.append(poly([(-0.82, 0.05), (-0.55, -0.24)], "black!30, line width=0.6pt, densely dotted"))
     out.append("\\fill[black!80] (-0.82,0.05) circle (0.032);")
-    out.append("\\draw[colvq!90!black, line width=0.75pt, -{Latex[length=1.1mm, width=1.0mm]}] (-0.48,0.04) -- node[annot, font=\\tiny, above=0.5pt, text=colvq!90!black] {VQ} (-0.18,0.04);")
+    out.append("\\draw[colvq!90!black, line width=0.75pt, -{Latex[length=1.1mm, width=1.0mm]}] (-0.48,0.04) -- node[annot, font=\\scriptsize, above=0.5pt, text=colvq!90!black] {VQ} (-0.18,0.04);")
     row_cols_top = ["tA", "tB", None, "colvq", "tC"]
     row_cols_bot = ["tA", None, "tB!80", "tA!85", "tC"]
     w, h, x0 = 0.165, 0.19, -0.12
@@ -284,7 +283,7 @@ def icon_token_views() -> list[str]:
             else:
                 out.append(f"\\fill[{c}, rounded corners=1pt] ({f(x)},{f(y)}) rectangle ++({f(w)},{f(h)});")
                 out.append(f"\\draw[black!45, line width=0.35pt, rounded corners=1pt] ({f(x)},{f(y)}) rectangle ++({f(w)},{f(h)});")
-    out.append("\\node[annot, font=\\tiny, anchor=south] at (0.34,0.33) {$k^{(1)}, k^{(2)}$};")
+    out.append("\\node[annot, font=\\scriptsize, anchor=south] at (0.34,0.33) {$k^{(1)}, k^{(2)}$};")
     return out
 
 
@@ -304,7 +303,7 @@ def icon_summary_input() -> list[str]:
         bx = 0.14 + i * 0.112
         out.append(f"\\fill[colae!78] ({f(bx)},{f(y0)}) rectangle ++(0.082,{f(h)});")
     out.append(f"\\draw[black!45, line width=0.4pt] (0.10,{f(y0)}) -- (0.82,{f(y0)});")
-    out.append("\\node[annot, anchor=south] at (0.47,0.23) {$\\mathbf{y}\\in\\mathbb{R}^{28}$};")
+    out.append("\\node[annot, anchor=south] at (0.52,0.23) {$\\mathbf{y}\\in\\mathbb{R}^{24}$};")
     return out
 
 
@@ -327,7 +326,7 @@ def icon_set_transformer() -> list[str]:
         out.append(hollow(0.74, my, "black!30", r=0.040))
     out.append(f"\\node[star, star points=5, star point ratio=2.25, fill=white, inner sep=0pt, minimum size=3.4mm] at ({f(cls_x)},{f(cls_y)}) {{}};")
     out.append(f"\\node[star, star points=5, star point ratio=2.25, fill=colneutral, inner sep=0pt, minimum size=2.9mm] at ({f(cls_x)},{f(cls_y)}) {{}};")
-    out.append(f"\\node[annot, font=\\scriptsize\\bfseries, anchor=west] at ({f(cls_x+0.15)},{f(cls_y+0.02)}) {{[CLS]}};")
+    out.append(f"\\node[annot, font=\\scriptsize\\bfseries, anchor=west] at ({f(cls_x+0.15)},{f(cls_y+0.02)}) {{$\\mathbf{{z}}$}};")
     return out
 
 
@@ -340,7 +339,6 @@ def icon_encoder_transf_mlp() -> list[str]:
         out.append(poly([(tx, ty), (cx, cy)], "black!42, line width=0.5pt"))
         out.append(dot(tx, ty, c, r=0.044))
     out.append(f"\\node[star, star points=5, star point ratio=2.2, fill=colneutral, inner sep=0pt, minimum size=2.4mm] at ({f(cx)},{f(cy)}) {{}};")
-    out.append("\\node[annot, font=\\tiny, anchor=south] at (-0.44,0.34) {Transf.};")
     # Right: 3->2 dense MLP layers
     l1 = [-0.26, 0.0, 0.26]
     l2 = [-0.14, 0.14]
@@ -351,7 +349,67 @@ def icon_encoder_transf_mlp() -> list[str]:
         out.append(dot(0.24, y1, "colae!75", r=0.042))
     for y2 in l2:
         out.append(dot(0.68, y2, "colae", r=0.046))
-    out.append("\\node[annot, font=\\tiny, anchor=south] at (0.48,0.34) {MLP};")
+    return out
+
+
+def icon_masked_tracks() -> list[str]:
+    """Shared-encoder input: all tracks of the event, or a random 30-70% kept (hidden tracks dashed)."""
+    out = []
+    vx, vy = -0.72, 0.04
+    tracks = [  # (end angle deg, curvature, colour, kept)
+        (40, 0.10, "tA", True), (24, -0.08, "tB", False), (8, 0.06, "tC", True),
+        (-8, -0.10, "colbsm", False), (-24, 0.08, "tA", True), (-38, -0.06, "tB", False),
+    ]
+    for ang, curv, col, kept in tracks:
+        a = math.radians(ang)
+        L = 0.80
+        pm = (vx + 0.5 * L * math.cos(a - curv), vy + 0.5 * L * math.sin(a - curv))
+        pe = (vx + L * math.cos(a), vy + L * math.sin(a))
+        if kept:
+            out.append(smooth([(vx, vy), pm, pe], f"{col}, line width=1.0pt"))
+            out.append(dot(pe[0], pe[1], col, r=0.036))
+        else:
+            out.append(smooth([(vx, vy), pm, pe], "black!32, line width=0.65pt, dash pattern=on 1.4pt off 1.1pt"))
+            out.append(hollow(pe[0], pe[1], "black!45", r=0.036))
+    out.append(f"\\fill[black!80] ({f(vx)},{f(vy)}) circle (0.034);")
+    out.append("\\node[annot, font=\\scriptsize, anchor=west, text=black!70, align=left] at (0.22,0.40) {kept};")
+    out.append("\\node[annot, font=\\scriptsize, anchor=west, text=black!55, align=left] at (0.22,-0.34) {hidden};")
+    return out
+
+
+def icon_set_transformer_pooled() -> list[str]:
+    """Shared set transformer: track outputs pooled (mean, max, pT-weighted mean, ln N) and mapped linearly to z."""
+    out = []
+    toks = [
+        (-0.60, -0.36, "tA"), (-0.31, -0.46, "bg"), (-0.06, -0.32, "tB"),
+        (0.24, -0.48, "tC"), (0.54, -0.34, "colbsm"), (-0.44, -0.16, "tB"), (0.40, -0.14, "tA"),
+    ]
+    for i in range(len(toks)):
+        for j in range(i + 1, len(toks)):
+            if abs(i - j) <= 2:
+                out.append(poly([(toks[i][0], toks[i][1]), (toks[j][0], toks[j][1])], "black!14, line width=0.35pt"))
+    for tx, ty, col in toks:
+        out.append(poly([(tx, ty), (tx * 0.55, 0.10)], "black!40, line width=0.5pt"))
+        out.append(dot(tx, ty, col, r=0.052))
+    out.append("\\fill[white] (-1.20,0.06) rectangle (1.20,0.62);")
+    out.append("\\draw[colsfm!85!black, line width=0.7pt, fill=colsfm!10, rounded corners=1.5pt] (-1.20,0.06) rectangle (1.20,0.62);")
+    out.append("\\node[annot, font=\\scriptsize, text=black!80, align=center, inner sep=0pt] at (0,0.34) {mean, max and\\\\$p_T$-weighted mean};")
+    return out
+
+
+def icon_set_fm_decoder() -> list[str]:
+    """Set flow-matching decoder: noisy track set carried to the generated track set by a learned velocity field."""
+    rng = random.Random(7)
+    out = []
+    targets = [(0.30, 0.22, "tA"), (0.52, 0.06, "tB"), (0.70, 0.26, "tC"), (0.38, -0.16, "colbsm"), (0.66, -0.22, "tA")]
+    for tx, ty, col in targets:
+        nx, ny = -0.62 + rng.uniform(-0.12, 0.12), ty * 0.9 + rng.uniform(-0.12, 0.12)
+        out.append(f"\\draw[black!45, line width=0.55pt, -{{Latex[length=1.0mm, width=0.9mm]}}] "
+                   f"({f(nx + 0.07)},{f(ny)}) to[bend left=10] ({f(tx - 0.08)},{f(ty)});")
+        out.append(f"\\fill[black!35] ({f(nx)},{f(ny)}) circle (0.036);")
+        out.append(dot(tx, ty, col, r=0.045))
+    out.append("\\node[annot, font=\\scriptsize, anchor=north] at (-0.62,-0.33) {noise};")
+    out.append("\\node[annot, font=\\scriptsize, anchor=north] at (0.50,-0.33) {tracks};")
     return out
 
 
@@ -420,7 +478,7 @@ def icon_summary_mse() -> list[str]:
     out.append("\\fill[black!68] (-0.68,0.29) rectangle (-0.54,0.39);")
     out.append("\\node[annot, anchor=west] at (-0.50,0.34) {$\\mathbf{y}$};")
     out.append("\\fill[colae!85] (0.00,0.29) rectangle (0.14,0.39);")
-    out.append("\\node[annot, anchor=west] at (0.18,0.34) {$\\hat{\\mathbf{y}}$ (28-D)};")
+    out.append("\\node[annot, anchor=west] at (0.18,0.34) {$\\hat{\\mathbf{y}}$};")
     return out
 
 
@@ -435,8 +493,8 @@ def icon_nplm_samples() -> list[str]:
         "\\draw[black!24, line width=0.45pt] (0,-0.46) -- (0,0.46);",
         "\\node[annot, font=\\scriptsize\\bfseries, text=colsup!85!black] at (-0.48,0.39) {$\\mathcal{R}$};",
         "\\node[annot, font=\\scriptsize\\bfseries, text=black!85] at (0.48,0.39) {$\\mathcal{D}$};",
-        "\\node[annot, font=\\tiny, text=colsup!85!black] at (-0.48,-0.41) {$500\\text{k SM}$};",
-        "\\node[annot, font=\\tiny, text=black!75] at (0.48,-0.41) {$100\\text{k}$};",
+        "\\node[annot, font=\\scriptsize, text=colsup!85!black] at (-0.48,-0.41) {$500\\text{k SM}$};",
+        "\\node[annot, font=\\scriptsize, text=black!75] at (0.48,-0.41) {$100\\text{k}$};",
     ]
     for _ in range(25):
         x = -0.46 + rng.gauss(0, 0.14)
@@ -598,6 +656,10 @@ ICONS = {
     "IconEmbedSSL": icon_embedding_vec("colssl"),
     "IconEmbedTok": icon_embedding_vec("colvq"),
     "IconEmbedAE": icon_embedding_vec("colae"),
+    "IconEmbedSFM": icon_embedding_vec("colsfm"),
+    "IconMaskedTracks": icon_masked_tracks(),
+    "IconSetTransformerPooled": icon_set_transformer_pooled(),
+    "IconSetFMDecoder": icon_set_fm_decoder(),
     "IconHypersphereInfoNCE": icon_hypersphere_infonce(),
     "IconSummaryMSE": icon_summary_mse(),
     "IconNPLMSamples": icon_nplm_samples(),
